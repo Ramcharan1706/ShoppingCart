@@ -1,5 +1,6 @@
 import {
   auth,
+  authBackendReference,
   identity,
   adminConfigured,
   authMode,
@@ -955,6 +956,8 @@ export async function shop(request: Request, e: Settings) {
   } catch (err) {
     if (err instanceof z.ZodError || err instanceof SyntaxError)
       return error("Please check all submitted fields.");
+    if (new URL(request.url).pathname.startsWith("/api/auth/"))
+      return error("Account service temporarily unavailable (" + authBackendReference(err) + ").", 503);
     if (err instanceof Error && err.message.includes("checkout limit"))
       return error("Too many attempts. Try again in 10 minutes.", 429);
     if (err instanceof Error && err.message.includes("stock changed"))

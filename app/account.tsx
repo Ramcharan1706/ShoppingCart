@@ -129,7 +129,7 @@ export function Profile({
             type={visible ? "text" : "password"}
             autoComplete={fresh ? "new-password" : "current-password"}
             required
-            minLength={fresh ? 12 : 1}
+            minLength={fresh ? 8 : 1}
             maxLength={128}
           />
           <button
@@ -293,7 +293,7 @@ export function Profile({
           {(mode === "register" || mode === "reset") && (
             <>
               {passwordField("Confirm password", "confirm", true)}
-              <small>Use at least 12 characters.</small>
+              <small>Use at least 8 characters.</small>
             </>
           )}
           {mode === "forgot" && (

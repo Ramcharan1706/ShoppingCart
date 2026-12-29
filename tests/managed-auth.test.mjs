@@ -135,6 +135,64 @@ test("Managed accounts may share contact numbers; phones never grant sign-in", a
    assert.equal((await call(c,"auth/login",{identifier:"9888888888",password})).status,401);
  }
 });
+test("Managed signup and reset accept 8-character passwords and reject shorter ones", async (t) => {
+  const e = { DB: database() };
+  const mock = mockNeonAuth(e);
+  const original = globalThis.fetch;
+  t.after(() => (globalThis.fetch = original));
+  globalThis.fetch = mock.fetch;
+  const buyer = session(e);
+  const data = { name: "Test", email: "eight@example.com", phone: "9876543210", password: "xQ!2wE7#" };
+  assert.equal((await call(buyer, "auth/register", { ...data, password: "xQ!2wE7" })).status, 400);
+  assert.equal((await call(buyer, "auth/register", data)).status, 200);
+  assert.equal((await call(buyer, "auth/confirm", { email: data.email, code: otp })).status, 200);
+  assert.equal((await call(buyer, "auth/login", { identifier: data.email, password: data.password })).status, 200);
+  assert.equal((await call(buyer, "auth/forgot", { email: data.email })).status, 200);
+  assert.equal((await call(buyer, "auth/reset", { email: data.email, code: recoveryOtp, password: "aZ!9mP3" })).status, 400);
+  assert.equal((await call(buyer, "auth/reset", { email: data.email, code: recoveryOtp, password: "aZ!9mP3#" })).status, 200);
+  assert.equal((await call(buyer, "auth/login", { identifier: data.email, password: "aZ!9mP3#" })).status, 200);
+});
+
+test("Auth failures expose safe diagnostic stages without secrets", async (t) => {
+  const e = { DB: database() };
+  mockNeonAuth(e);
+  const originalFetch = globalThis.fetch;
+  const originalError = console.error;
+  const originalWarn = console.warn;
+  const originalPrepare = e.DB.prepare;
+  const logs = [];
+  const secret = "DO-NOT-LOG-TEST-CREDENTIAL";
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    console.error = originalError;
+    console.warn = originalWarn;
+    e.DB.prepare = originalPrepare;
+  });
+  console.error = (...args) => logs.push(JSON.stringify(args));
+  console.warn = (...args) => logs.push(JSON.stringify(args));
+  const client = session(e);
+  const data = { name: "Test", email: "error@example.com", phone: "9876543210", password };
+  e.DB.prepare = (query) => {
+    if (query.startsWith("INSERT INTO auth_rate")) throw Object.assign(new Error(secret), { code: "42501" });
+    return originalPrepare(query);
+  };
+  let res = await call(client, "auth/register", data);
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error, /AUTH-RATE-42501/);
+  e.DB.prepare = originalPrepare;
+  globalThis.fetch = async () => { throw new Error(secret); };
+  res = await call(client, "auth/register", data);
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error, /AUTH-PROVIDER/);
+  globalThis.fetch = async () => Response.json({ error: secret }, { status: 403 });
+  res = await call(client, "auth/register", data);
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /AUTH-PROVIDER-HTTP-403/);
+  assert.ok(logs.some(line => line.includes("AUTH-RATE-42501")));
+  assert.ok(logs.some(line => line.includes("AUTH-PROVIDER")));
+  assert.ok(logs.every(line => !line.includes(secret) && !line.includes(data.email) && !line.includes(password)));
+});
+
 test("Managed mode cannot fall back to local passwords and unsafe provider configuration is rejected", async (t) => {
   const e = { DB: database(), AUTH_MODE: "managed" },
     g = session(e);

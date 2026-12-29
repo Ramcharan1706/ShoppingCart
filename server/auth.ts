@@ -84,7 +84,7 @@ const phoneSchema = z
   .trim()
   .transform((s) => s.replace(/[\s()-]/g, "").replace(/^\+91/, ""))
   .pipe(z.string().regex(/^[6-9]\d{9}$/));
-const newPassword = z.string().min(12).max(128);
+const newPassword = z.string().min(8).max(128);
 const adminEmail = (e: AuthSettings) =>
   e.ADMIN_EMAIL?.trim().toLowerCase() || "";
 // Managed auth is mandatory for a real deployment. Local credentials can only
@@ -311,6 +311,34 @@ async function consume(db: ShopDatabase, id: string, token: string) {
     .run();
   return result.meta.changes === 1;
 }
+// Never log the exception message, stack, credentials, request body or user identity.
+// The stage and recognized error category are enough to diagnose production failures.
+type AuthStage = "REQUEST" | "RATE" | "PROVIDER" | "CONTACT" | "PROFILE" | "RESET";
+class AuthBackendFailure extends Error {
+  constructor(readonly reference: string) {
+    super("Account backend failure");
+  }
+}
+function backendReference(stage: AuthStage, cause: unknown) {
+  const raw = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined;
+  const code = typeof raw === "string" && /^[0-9A-Z]{5}$/.test(raw) ? raw : undefined;
+  const kind = cause instanceof Error && /^(TimeoutError|AbortError)$/.test(cause.name)
+    ? "TIMEOUT" : undefined;
+  return ["AUTH", stage, code || kind].filter(Boolean).join("-");
+}
+async function authStep<T>(stage: AuthStage, execute: () => Promise<T>): Promise<T> {
+  try {
+    return await execute();
+  } catch (cause) {
+    if (cause instanceof AuthBackendFailure) throw cause;
+    throw new AuthBackendFailure(backendReference(stage, cause));
+  }
+}
+export function authBackendReference(cause: unknown) {
+  const reference = cause instanceof AuthBackendFailure ? cause.reference : backendReference("REQUEST", cause);
+  console.error("Swathi account service failure", { reference });
+  return reference;
+}
 export async function auth(
   action: string,
   body: unknown,
@@ -332,7 +360,14 @@ export async function auth(
       "Account service is not configured. Please contact support.",
       503,
     );
-  if (authMode(e) === "managed") return managedAuth(action, body, r, e);
+  if (authMode(e) === "managed") {
+    try {
+      return await managedAuth(action, body, r, e);
+    } catch (cause) {
+      if (cause instanceof z.ZodError || cause instanceof SyntaxError) throw cause;
+      return error("Account service temporarily unavailable (" + authBackendReference(cause) + ").", 503);
+    }
+  }
   if (action === "register") {
     const input = z
       .object({
@@ -568,13 +603,13 @@ async function provider(
   e: AuthSettings, r: Request, path: string, body: unknown,
 ): Promise<ProviderResponse> {
   if (!managedConfigured(e)) throw Error("auth config");
-  const response = await fetch(providerUrl(e) + "/" + path, {
+  const response = await authStep("PROVIDER", () => fetch(providerUrl(e) + "/" + path, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: new URL(r.url).origin },
     body: JSON.stringify(body),
     redirect: "error",
     signal: AbortSignal.timeout(10000),
-  });
+  }));
   let data: Record<string, unknown> = {};
   try { const parsed = await response.json(); if (parsed && typeof parsed === "object") data = parsed as Record<string, unknown>; } catch { /* never trust non-JSON */ }
   return { ok: response.ok, status: response.status, data };
@@ -638,29 +673,37 @@ async function managedAuth(
   const db = e.DB!;
   if (action === "register") {
     const input = z.object({ name:z.string().trim().min(1).max(80), email:emailSchema, phone:phoneSchema, password:newPassword }).parse(body);
-    if (!(await throttle(db,r,"register",input.email,5))) return error("Too many attempts. Try again in 15 minutes.",429);
+    if (!(await authStep("RATE", () => throttle(db,r,"register",input.email,5)))) return error("Too many attempts. Try again in 15 minutes.",429);
     if (input.email===adminEmail(e)) return error("Unable to create account. Please sign in.",409);
     const res=await provider(e,r,"sign-up/email",{name:input.name,email:input.email,password:input.password});
     const user=z.object({id:providerUserId,email:emailSchema,emailVerified:z.literal(false)}).safeParse(res.data.user);
     // Refuse automatic or unverified sessions. Verify at Sign-up must be enabled in Neon.
-    if(!res.ok || !user.success || user.data.email!==input.email || res.data.token)
-      return error("Unable to send the confirmation code. Check email verification configuration or try again.",res.status===429?429:400);
-    await db.prepare("INSERT INTO signup_contacts(provider,provider_id,phone) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(providerId(e),user.data.id,input.phone).run();
+    if(!res.ok || !user.success || user.data.email!==input.email || res.data.token) {
+      const reference = res.ok ? "AUTH-PROVIDER-RESPONSE" : "AUTH-PROVIDER-HTTP-" + res.status;
+      console.warn("Swathi signup rejected", { reference });
+      return error("Unable to send the confirmation code. Check email verification configuration (" + reference + ").",res.status===429?429:400);
+    }
+    await authStep("CONTACT", () => db.prepare("INSERT INTO signup_contacts(provider,provider_id,phone) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(providerId(e),user.data.id,input.phone).run());
     return reply({ok:true,verificationRequired:true,message:"Check your email for the confirmation code."});
   }
   if(action==="login"){
     const {identifier,password}=z.object({identifier:z.string().trim().min(1).max(254),password:z.string().min(1).max(128)}).parse(body);
     const email=emailSchema.safeParse(identifier);
-    if(!(await throttle(db,r,"login",identifier.toLowerCase()))) return error("Too many attempts. Try again in 15 minutes.",429);
+    if(!(await authStep("RATE", () => throttle(db,r,"login",identifier.toLowerCase())))) return error("Too many attempts. Try again in 15 minutes.",429);
     if(!email.success) return error("Sign in using your email and password.",401);
     const res=await provider(e,r,"sign-in/email",{email:email.data,password});
+    if (res.status >= 500) {
+      const reference = "AUTH-PROVIDER-HTTP-" + res.status;
+      console.warn("Swathi signin provider unavailable", { reference });
+      return error("Account service temporarily unavailable (" + reference + ").", 503);
+    }
     const user=authenticatedUser(res);
     if(!user || user.email!==email.data || typeof res.data.token!=="string" || !res.data.token) return error("Invalid email or password, or email not verified.",401);
-    return managedBegin(r,e,user);
+    return authStep("PROFILE", () => managedBegin(r,e,user));
   }
   if(["confirm","resend","forgot","reset"].includes(action)){
     const {email}=z.object({email:emailSchema}).parse(body);
-    if(!(await throttle(db,r,action,email,action==="forgot"||action==="resend"?4:8))) return error("Too many attempts. Try again in 15 minutes.",429);
+    if(!(await authStep("RATE", () => throttle(db,r,action,email,action==="forgot"||action==="resend"?4:8)))) return error("Too many attempts. Try again in 15 minutes.",429);
     if(action==="resend"||action==="forgot"){
       if(email!==adminEmail(e)){
         const res=await provider(e,r,action==="resend"?"email-otp/send-verification-otp":"email-otp/request-password-reset",action==="resend"?{email,type:"email-verification"}:{email});
@@ -674,14 +717,14 @@ async function managedAuth(
       const res=await provider(e,r,"email-otp/verify-email",{email,otp:code});
       if(!res.ok || res.data.status===false) return error("Invalid or expired email code.");
       const user=authenticatedUser(res);
-      if(user && user.email===email && user.id!==e.ADMIN_USER_ID && typeof res.data.token==="string" && res.data.token) return managedBegin(r,e,user);
+      if(user && user.email===email && user.id!==e.ADMIN_USER_ID && typeof res.data.token==="string" && res.data.token) return authStep("PROFILE", () => managedBegin(r,e,user));
       // Better Auth may verify without creating a session. Never mint one from an email claim alone.
       return reply({ok:true,signInRequired:true,message:"Email verified. Sign in with your password."});
     }
     const password=z.object({password:newPassword}).parse(body).password;
     const res=await provider(e,r,"email-otp/reset-password",{email,otp:code,password});
     if(!res.ok || res.data.success===false || res.data.status===false) return error("Invalid or expired recovery code.");
-    await db.prepare("DELETE FROM auth_sessions WHERE uid IN (SELECT uid FROM managed_users WHERE provider=$1 AND email=$2)").bind(providerId(e),email).run();
+    await authStep("RESET", () => db.prepare("DELETE FROM auth_sessions WHERE uid IN (SELECT uid FROM managed_users WHERE provider=$1 AND email=$2)").bind(providerId(e),email).run());
     return reply({ok:true},200,cookie(r,"",0));
   }
   return error("Unknown action.",404);
