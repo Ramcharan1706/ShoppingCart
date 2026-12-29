@@ -1,0 +1,10 @@
+import { neon } from "@neondatabase/serverless";
+import { migration } from "../server/schema.mjs";
+import { stateMigration } from "../server/state-schema.mjs";
+const url = process.env.DATABASE_URL;
+if (!url) throw Error("Set DATABASE_URL to the intended Neon branch (TLS enabled).");
+const parsed = new URL(url);
+if (!parsed.hostname.endsWith(".neon.tech") || parsed.searchParams.get("sslmode") !== "require") throw Error("Use a Neon TLS connection URI with sslmode=require.");
+const sql = neon(url);
+await sql.transaction([...stateMigration, ...migration].map(q => sql.query(q)));
+console.log("Neon shop and commerce schema ready.");

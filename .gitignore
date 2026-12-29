@@ -1,0 +1,15 @@
+/node_modules/
+/dist/
+/.wrangler/
+/.sites-runtime/
+/coverage/
+*.tsbuildinfo
+.env*
+!.env.example
+.dev.vars*
+*.pem
+.production-secrets.json
+npm-debug.log*
+.DS_Store
+
+/.local-demo/
