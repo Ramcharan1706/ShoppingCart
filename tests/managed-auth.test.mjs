@@ -237,3 +237,38 @@ test("Managed mode cannot fall back to local passwords and unsafe provider confi
     "disabled",
   );
 });
+
+test("Administrator email can bootstrap before provider ID exists; customer sessions never become admin", async (t) => {
+  const env = { DB: database() };
+  const mock = mockNeonAuth(env, {adminEmail: "existing@example.com"});
+  env.ADMIN_EMAIL = "new-owner@example.com";
+  delete env.ADMIN_USER_ID;
+  const before = globalThis.fetch;
+  t.after(() => globalThis.fetch = before);
+  globalThis.fetch = mock.fetch;
+  const client = session(env);
+  const data = {name:"Owner",email:env.ADMIN_EMAIL,phone:"9876543210",password};
+  assert.equal((await call(client,"auth/register",data)).status,200);
+  assert.equal((await call(client,"auth/confirm",{email:data.email,code:otp})).status,200);
+  assert.equal((await call(client,"auth/login",{identifier:data.email,password})).status,200);
+  assert.equal((await call(client,"admin/orders",{})).status,403);
+  env.ADMIN_USER_ID = mock.users.get(data.email).id;
+  assert.equal((await call(client,"admin/orders",{})).status,403);
+  assert.equal((await call(client,"auth/login",{identifier:data.email,password})).status,200);
+  assert.equal((await call(client,"admin/orders",{})).status,200);
+});
+test("Neon trusted-origin misconfiguration is not misreported as bad credentials", async (t) => {
+  const env = { DB: database() };
+  mockNeonAuth(env);
+  const before = globalThis.fetch;
+  t.after(() => globalThis.fetch = before);
+  globalThis.fetch = async (_url, opts) => {
+    assert.equal(opts.redirect, "manual");
+    return Response.json({code:"INVALID_ORIGIN",message:"upstream private details"}, {status:403});
+  };
+  const res = await call(session(env),"auth/login",{identifier:"buyer@example.com",password});
+  assert.equal(res.status,503);
+  const body = await res.json();
+  assert.match(body.error,/AUTH-ORIGIN/);
+  assert.doesNotMatch(body.error,/upstream private details/);
+});

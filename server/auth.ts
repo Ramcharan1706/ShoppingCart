@@ -113,6 +113,10 @@ export const adminConfigured = (e: AuthSettings) =>
   (authMode(e) === "managed"
     ? providerUserId.safeParse(e.ADMIN_USER_ID).success
     : authMode(e) === "demo" && hashFormat.test(e.ADMIN_PASSWORD_HASH || ""));
+// An email alone is not a reserved admin identity: the first verified signup
+// must be possible before the provider user ID exists.
+const reservedAdmin = (e: AuthSettings, email: string, id?: string) =>
+  !!e.ADMIN_USER_ID && (email === adminEmail(e) || id === e.ADMIN_USER_ID);
 const managedUid = (e: AuthSettings, id: string) =>
   "neon:" + digest(providerUrl(e) + ":" + id);
 const tag = (e: AuthSettings) =>
@@ -277,6 +281,7 @@ async function sendMail(
         code +
         "\n\nThis code expires in 30 minutes. Do not share it. If you did not request this, ignore this message.",
     }),
+    redirect: "manual",
     signal: AbortSignal.timeout(10000),
   });
   if (!r.ok) throw Error("mail");
@@ -581,8 +586,7 @@ async function managedIdentity(
   // Changing administrator configuration never elevates an existing customer session.
   if (
     isEligible ||
-    c.email === adminEmail(e) ||
-    c.provider_id === e.ADMIN_USER_ID
+    reservedAdmin(e, c.email, c.provider_id)
   )
     return empty;
   return {
@@ -607,12 +611,28 @@ async function provider(
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: new URL(r.url).origin },
     body: JSON.stringify(body),
-    redirect: "error",
+    // Workers accepts only "follow" or "manual". Never forward credentials on redirects.
+    redirect: "manual",
     signal: AbortSignal.timeout(10000),
   }));
+  if (response.status >= 300 && response.status < 400) {
+    throw new AuthBackendFailure("AUTH-PROVIDER-REDIRECT");
+  }
   let data: Record<string, unknown> = {};
   try { const parsed = await response.json(); if (parsed && typeof parsed === "object") data = parsed as Record<string, unknown>; } catch { /* never trust non-JSON */ }
   return { ok: response.ok, status: response.status, data };
+}
+function providerConfigurationError(res: ProviderResponse) {
+  if (!res.ok && ["INVALID_ORIGIN", "MISSING_ORIGIN", "MISSING_OR_NULL_ORIGIN"].includes(String(res.data.code))) {
+    console.warn("Swathi auth provider rejected the request origin", { reference: "AUTH-ORIGIN" });
+    return error("Account service configuration error (AUTH-ORIGIN). Ask the store to add its website to Neon trusted domains.", 503);
+  }
+  if (!res.ok && ["SIGN_UP_DISABLED", "EMAIL_AND_PASSWORD_DISABLED"].includes(String(res.data.code))) {
+    console.warn("Swathi auth provider disabled account access", { reference: "AUTH-DISABLED" });
+    return error("Account service configuration error (AUTH-DISABLED). Ask the store to enable email and password authentication.", 503);
+  }
+  if (res.status === 429) return error("Too many attempts. Please wait and try again.",429);
+  return null;
 }
 function authenticatedUser(result: ProviderResponse): ExternalUser | null {
   const user = externalUser.safeParse(result.data.user);
@@ -623,7 +643,7 @@ async function managedBegin(r: Request, e: AuthSettings, user: ExternalUser) {
     adminConfigured(e) &&
     user.id === e.ADMIN_USER_ID &&
     user.email === adminEmail(e);
-  if (!isAdmin && (user.email === adminEmail(e) || user.id === e.ADMIN_USER_ID))
+  if (!isAdmin && reservedAdmin(e, user.email, user.id))
     return error("Administrator identity is not configured correctly.", 403);
   const db = e.DB!,
     uid = managedUid(e, user.id);
@@ -674,8 +694,10 @@ async function managedAuth(
   if (action === "register") {
     const input = z.object({ name:z.string().trim().min(1).max(80), email:emailSchema, phone:phoneSchema, password:newPassword }).parse(body);
     if (!(await authStep("RATE", () => throttle(db,r,"register",input.email,5)))) return error("Too many attempts. Try again in 15 minutes.",429);
-    if (input.email===adminEmail(e)) return error("Unable to create account. Please sign in.",409);
+    if (reservedAdmin(e, input.email)) return error("Unable to create account. Please sign in.",409);
     const res=await provider(e,r,"sign-up/email",{name:input.name,email:input.email,password:input.password});
+    const configError = providerConfigurationError(res);
+    if (configError) return configError;
     const user=z.object({id:providerUserId,email:emailSchema,emailVerified:z.literal(false)}).safeParse(res.data.user);
     // Refuse automatic or unverified sessions. Verify at Sign-up must be enabled in Neon.
     if(!res.ok || !user.success || user.data.email!==input.email || res.data.token) {
@@ -692,6 +714,8 @@ async function managedAuth(
     if(!(await authStep("RATE", () => throttle(db,r,"login",identifier.toLowerCase())))) return error("Too many attempts. Try again in 15 minutes.",429);
     if(!email.success) return error("Sign in using your email and password.",401);
     const res=await provider(e,r,"sign-in/email",{email:email.data,password});
+    const configError = providerConfigurationError(res);
+    if (configError) return configError;
     if (res.status >= 500) {
       const reference = "AUTH-PROVIDER-HTTP-" + res.status;
       console.warn("Swathi signin provider unavailable", { reference });
@@ -705,13 +729,13 @@ async function managedAuth(
     const {email}=z.object({email:emailSchema}).parse(body);
     if(!(await authStep("RATE", () => throttle(db,r,action,email,action==="forgot"||action==="resend"?4:8)))) return error("Too many attempts. Try again in 15 minutes.",429);
     if(action==="resend"||action==="forgot"){
-      if(email!==adminEmail(e)){
+      if(!reservedAdmin(e,email)){
         const res=await provider(e,r,action==="resend"?"email-otp/send-verification-otp":"email-otp/request-password-reset",action==="resend"?{email,type:"email-verification"}:{email});
         if(!res.ok && (res.status>=500||res.status===429)) return error("Email service temporarily unavailable.",503);
       }
       return reply({ok:true,message:"If the account is eligible, a code will arrive by email."});
     }
-    if(email===adminEmail(e)) return error("Administrator recovery is managed separately.",403);
+    if(reservedAdmin(e,email)) return error("Administrator recovery is managed separately.",403);
     const {code}=z.object({code:codeSchema}).parse(body);
     if(action==="confirm"){
       const res=await provider(e,r,"email-otp/verify-email",{email,otp:code});

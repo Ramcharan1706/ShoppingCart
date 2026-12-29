@@ -234,6 +234,7 @@ async function gateway(e: Settings, path: string, body?: object) {
       "Content-Type": "application/json",
     },
     body: body ? JSON.stringify(body) : undefined,
+    redirect: "manual",
     signal: AbortSignal.timeout(12000),
   });
   if (!response.ok) throw Error("gateway");
@@ -304,6 +305,7 @@ async function settle(sql: SQL, e: Settings, gid: string) {
           e.SUPPORT_EMAIL +
           " for help.",
       }),
+      redirect: "manual",
       signal: AbortSignal.timeout(6000),
     });
     await db

@@ -1,4 +1,4 @@
-# Swathi 0.4.0 — consolidated standalone ecommerce store
+# Swathi 0.4.1 — consolidated standalone ecommerce store
 
 A React/TypeScript storefront for Indian dresses, jewellery and accessories. Includes catalogue, collections, stock by size, wishlist/cart, coupons, customer accounts, orders, returns/refunds, admin, receipts and checkout. The standalone app does not require ChatGPT or a Node server in production.
 
@@ -54,8 +54,8 @@ The migration creates shop tables, rate limits, sessions, newsletter, catalogue,
 
 1. Under Settings → Better Auth, enable email/password sign-up and sign-in, **Verify at Sign-up**, and choose **Verification code** for email verification. Enable the Email OTP plugin. Turn on **Revoke sessions on password reset**.
 2. Add the exact staging/production Worker origin (including scheme) as a trusted domain. Disable localhost access for production after testing. Copy the exact branch Auth base URL to `NEON_AUTH_BASE_URL` (such as `https://ep-example.neonauth.us-east-2.aws.neon.tech/neondb/auth`).
-3. Configure the verified Resend sender and SMTP below. Test signup, confirmation, sign-in, resend, recovery and logout. After confirmation, if Neon has not issued a session, the UI asks the shopper to sign in. Only verified email/password identities can access the managed store. Mobile numbers are contact/delivery information, never login aliases in production.
-4. Create and verify a private administrator account **before** setting the administrator email and provider user ID. Copy the exact ID from Neon managed-auth users into `ADMIN_USER_ID` and that verified email into `ADMIN_EMAIL`. A verified email alone, claimed role, forwarded header or unverified identity is insufficient for admin. Protect provider dashboards with MFA; consider separate Cloudflare Access protection for high-privilege administration. Verify a customer cannot call any admin API.
+3. For initial testing, use Neon's default shared SMTP; Resend is not needed for this test. Configure the verified Resend sender and SMTP below before opening checkout. Test signup, confirmation, sign-in, resend, recovery and logout. After confirmation, if Neon has not issued a session, the UI asks the shopper to sign in. Only verified email/password identities can access the managed store. Mobile numbers are contact/delivery information, never login aliases in production.
+4. Create and verify a private administrator account **before** setting the provider user ID. Setting only ADMIN_EMAIL now allows the initial verified signup but grants no admin privileges. Do not set an ADMIN_USER_ID placeholder. After setting the exact ID, sign in again. Copy the exact ID from Neon managed-auth users into `ADMIN_USER_ID` and that verified email into `ADMIN_EMAIL`. A verified email alone, claimed role, forwarded header or unverified identity is insufficient for admin. Protect provider dashboards with MFA; consider separate Cloudflare Access protection for high-privilege administration. Verify a customer cannot call any admin API.
 5. In-app reset revokes the user's shop sessions in Postgres. Shop session identifiers are opaque, hashed at rest, HttpOnly, same-origin, HTTPS-secure; customer expiry is 12h and admin 4h. For account disabling or password changes directly in Neon, revoke the independent shop sessions too:
 
 ```sql
@@ -97,10 +97,10 @@ npm run build
 export SWATHI_WORKER_NAME=swathi-store
 export SWATHI_OPEN_CHECKOUT=false
 npm run standalone:config -- --remote
-npx wrangler deploy --config dist/standalone/wrangler.json
+npx wrangler deploy --config dist/standalone/wrangler.json --keep-vars
 ```
 
-Add the returned HTTPS origin in Neon trusted domains. Add each required secret below via the Worker dashboard or:
+For the existing shoppingcart Worker, set SWATHI_WORKER_NAME=shoppingcart in Cloudflare build variables and keep SWATHI_OPEN_CHECKOUT=false. The dashboard build command is `npm run build && npm run standalone:config -- --remote`; the deploy command is `npx wrangler deploy --config dist/standalone/wrangler.json --keep-vars`. Add runtime secrets to Production, not Preview. Add the returned HTTPS origin in Neon trusted domains. Add each required secret below via the Worker dashboard or:
 
 ```sh
 npx wrangler secret put DATABASE_URL --config dist/standalone/wrangler.json
@@ -140,7 +140,7 @@ When all staging checks pass, enable checkout explicitly:
 ```sh
 export SWATHI_OPEN_CHECKOUT=true
 npm run standalone:config -- --remote
-npx wrangler deploy --config dist/standalone/wrangler.json
+npx wrangler deploy --config dist/standalone/wrangler.json --keep-vars
 ```
 
 Set the flag to false and redeploy to stop new checkout while preserving signed webhook handling for outstanding payments.
@@ -149,6 +149,13 @@ Required staging tests: managed identity signup/login/reset, admin isolation, re
 
 ## 7. Upgrade from the prior standalone release
 
+### 0.4.1: Cloudflare compatibility repair
+
+The previous Worker used Fetch's `redirect: "error"` option in Managed Better Auth and Neon storage. The actual Cloudflare Worker runtime rejects that option before sending the upstream request, so login/signup and image uploads failed. Version 0.4.1 uses `redirect: "manual"` and rejects non-success responses; credentials are never forwarded on redirects. This was reproduced using the actual Wrangler-built Worker, then regression-tested using intercepted HTTP requests and PGlite PostgreSQL.
+
+Replace the source files in your existing Git repository with this archive (do not commit live secrets). Deploy in the existing Worker with the commands in section 5. No data deletion or new database migration is required for a configured 0.4.0 database. Keep existing runtime variables. The config now preserves dashboard vars and samples all Worker requests for troubleshooting; reduce sampling once verified if necessary. Neon trust and email delivery must still be checked on the real production branch. If signup still fails, use the exact displayed AUTH reference and Cloudflare Workers logs.
+
+
 This is a source migration, not a live data migration. The archive contains no live database export, account credentials or uploaded product files. If this is a fresh deployment, use a new Neon branch and start normally. If an earlier deployment exists, make backups and plan a controlled migration of former shop data into Postgres, verified user identities into Neon Auth, and existing product images under their original keys; reconcile orders and inventory before cutting over. Do not copy password hashes or active previous sessions into managed production auth, or automatically map users without verified identity. Do not switch a live store until this is validated. No old provider account or data was deleted by this source cleanup.
 
 ## 8. Verification and commands
@@ -156,6 +163,7 @@ This is a source migration, not a live data migration. The archive contains no l
 - `npm ci` — install exact locked dependencies.
 - `npm run check` — lint, TypeScript and regression tests (Postgres via PGlite, mocked external providers).
 - `npm run build` — production storefront.
+- `npm run test:worker` — Wrangler dry-run bundle plus Cloudflare workerd/Miniflare integration smoke test with PostgreSQL and stubbed external provider HTTP endpoints.
 - `npm run dev` — fully local demo, embedded PostgreSQL (no live providers).
 - `npm run db:migrate` — explicit Neon schema migration, requires the intended branch `DATABASE_URL`.
 - `npm run standalone:config -- --remote` — production configuration.

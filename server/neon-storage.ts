@@ -26,7 +26,7 @@ export function imageStorage(e:StorageSettings):ImageStorage|undefined {
     const headers:Record<string,string>={"x-amz-content-sha256":sha(bytes??"")};
     if(contentType) headers["content-type"]=contentType;
     // Sign private path-style requests using the small AWS SigV4 client.
-    return client.fetch(url,{method,headers,body:bytes as BodyInit|undefined,redirect:"error",signal:AbortSignal.timeout(15000)});
+    return client.fetch(url,{method,headers,body:bytes as BodyInit|undefined,redirect:"manual",signal:AbortSignal.timeout(15000)});
   }
   return {
     async put(key,bytes,contentType){const r=await send("PUT",key,bytes,contentType);if(!r.ok)throw Error("Neon image upload failed");},

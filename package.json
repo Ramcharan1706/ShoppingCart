@@ -1,6 +1,6 @@
 {
   "name": "swathi-store",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "engines": {
     "node": ">=22.13.0"
@@ -16,7 +16,8 @@
     "start:standalone": "node scripts/start-standalone.mjs",
     "build:standalone": "vite build --config vite.standalone.config.ts",
     "check": "npm run lint && tsc --noEmit && npm test",
-    "db:migrate": "node scripts/migrate.mjs"
+    "db:migrate": "node scripts/migrate.mjs",
+    "test:worker": "npm run build && npm run standalone:config -- --remote && node scripts/worker-smoke.mjs"
   },
   "dependencies": {
     "@fontsource/cormorant-garamond": "^6.0.1",
