@@ -175,7 +175,9 @@ export function Admin({
     [q, query] = useState(""),
     [connections, setConnections] = useState<Record<string,string>>({}),
     [checking, setChecking] = useState(false);
-  const tab = selectedTab;
+  const owner = c.role === "owner";
+  const ownerTabs = ["Admin access", "Store settings", "Launch checks"];
+  const tab = !owner && ownerTabs.includes(selectedTab) ? "Products" : selectedTab;
   async function refresh() {
     try {
       if (c.admin) update(await api("admin/orders", {}));
@@ -286,7 +288,7 @@ export function Admin({
   return (
     <div className="admin">
       <div className="spread">
-        <h2>Store dashboard</h2>
+        <h2>{owner ? "Owner dashboard" : "Admin dashboard"}</h2>
         <button className="under" onClick={() => go("Home")}>
           View shop
         </button>
@@ -319,9 +321,8 @@ export function Admin({
           "Orders", "Customers",
           "Coupons",
           ...(c.storefront?.newsletterEnabled ? ["Newsletter"] : []),
-          "Store settings",
           "Insights",
-          "Launch checks",
+          ...(owner ? ownerTabs : []),
         ].map((t) => (
           <button
             key={t}
@@ -344,7 +345,8 @@ export function Admin({
           onChange={storeCollections}
         />
       )}
-      {tab === "Store settings" && (
+      {owner && tab === "Admin access" && <AdminAccess />}
+      {owner && tab === "Store settings" && (
         <StorefrontManager onChange={storeSettings} />
       )}
       {tab === "Newsletter" && c.storefront?.newsletterEnabled && (
@@ -600,14 +602,14 @@ export function Admin({
           {!list.length && <p>No orders yet.</p>}
         </>
       )}
-      {tab === "Launch checks" && (
+      {owner && tab === "Launch checks" && (
         <div className="checks">
           <p>
             Review production settings and check the real provider connections without creating orders or sending email.
           </p>
           {[
             [c.connected, "Neon database connected"],
-            [c.admin, "Admin identity verified"],
+            [owner && c.emailVerified, "Owner identity verified"],
             [c.mail, "Order confirmation email settings"],
             [c.authMode === "managed", "Managed authentication configured"],
             [c.storageConfigured, "Neon object storage configured"],
@@ -637,6 +639,71 @@ export function Admin({
           <small>Read-only checks do not establish successful payment capture, webhook delivery or email delivery.</small>
         </div>
       )}
+    </div>
+  );
+}
+type AccessData = {
+  owner: { email:string };
+  admins: {uid:string; email:string; grantId:string; grantedAt:string}[];
+};
+function AdminAccess() {
+  const [data,setData] = useState<AccessData|null>(null);
+  const [email,setEmail] = useState("");
+  const [busy,setBusy] = useState(true);
+  const [error,setError] = useState("");
+  const [notice,setNotice] = useState("");
+  useEffect(() => {
+    let mounted=true;
+    api("admin/access",{action:"list"}).then((result:AccessData) => {
+      if(mounted) setData(result);
+    }).catch(e => { if(mounted) setError(message(e)); })
+      .finally(() => { if(mounted) setBusy(false); });
+    return () => { mounted=false; };
+  },[]);
+  async function updateAccess(input:Record<string,string>, success="") {
+    if(busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      setData(await api("admin/access",input));
+      setNotice(success);
+      if(input.action==="grant") setEmail("");
+    } catch(e) { setError(message(e)); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="checks">
+      <h3>Manage administrators</h3>
+      <p>Only the owner can grant or remove access. Ask the person to create an account, verify their email and sign in once before adding them.</p>
+      {data && <div className="customer"><strong>{data.owner.email}</strong><small>Owner · Full access</small></div>}
+      <form className="editor" onSubmit={e=>{
+        e.preventDefault();
+        void updateAccess({action:"grant",email:email.trim()},"Admin access granted. Ask them to sign out and sign in again.");
+      }}>
+        <label>Administrator email
+          <input type="email" autoComplete="off" value={email} onChange={e=>setEmail(e.target.value)} required maxLength={254} placeholder="name@example.com"/>
+        </label>
+        <button className="primary" disabled={busy || !data || !email.trim()}>Grant admin access</button>
+      </form>
+      <div className="spread">
+        <h3>Administrators{data ? " (" + data.admins.length + ")" : ""}</h3>
+        <button type="button" className="under" disabled={busy} onClick={()=>void updateAccess({action:"list"})}>Refresh</button>
+      </div>
+      {busy && !data && <p>Loading access…</p>}
+      {error && <p className="alert" role="alert">{error}</p>}
+      {notice && <p className="hint" role="status">{notice}</p>}
+      {data && !data.admins.length && <p>No additional administrators yet.</p>}
+      {data?.admins.map(admin=>(
+        <div className="customer" key={admin.uid}>
+          <div><strong>{admin.email}</strong><small>Admin · Added {new Date(admin.grantedAt).toLocaleDateString("en-IN")}</small></div>
+          <button type="button" className="under" disabled={busy} onClick={()=>{
+            if(window.confirm("Remove admin access for " + admin.email + "? Their customer account and orders will remain." ))
+              void updateAccess({action:"revoke",uid:admin.uid,grantId:admin.grantId},"Administrator access revoked.");
+          }}>Remove access</button>
+        </div>
+      ))}
+      <small>Admins can manage products, stock, collections, coupons, orders, customers, subscriptions and sales. They cannot manage access, storefront settings or provider connections.</small>
     </div>
   );
 }

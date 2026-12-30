@@ -2,6 +2,7 @@ import {
   auth,
   authBackendReference,
   identity,
+  manageAdminAccess,
   adminConfigured,
   authMode,
   throttle,
@@ -350,8 +351,11 @@ export async function shop(request: Request, e: Settings) {
     const store = e.DB;
     if (action.startsWith("admin/") && !admin)
       return error("Access denied.", 403);
+    if (["admin/access","admin/storefront","admin/connections"].includes(action) && who.role !== "owner")
+      return error("Only the owner can access this section.",403);
     const config = {
       admin,
+      role: who.role,
       authMode: authMode(e),
       phone: who.phone,
       emailVerified: who.emailVerified,
@@ -501,8 +505,10 @@ export async function shop(request: Request, e: Settings) {
       return offer ? json(offer) : error("This code is not valid.");
     }
     if (!uid) return error("Please sign in to continue.", 401);
+    if (action === "admin/access")
+      return manageAdminAccess(body,request,e,who);
     if (action === "admin/connections") {
-      // Only a verified administrator may initiate read-only provider checks.
+      // Only the verified owner may initiate read-only provider checks.
       const check = async (configured:boolean, probe:()=>Promise<boolean>) => {
         if(!configured) return "Not configured";
         try { return await probe() ? "Connected" : "Connection failed"; }
@@ -517,7 +523,7 @@ export async function shop(request: Request, e: Settings) {
           return true;
         }),
       ]);
-      return json({database, auth:"Verified admin session", storage, razorpay,
+      return json({database, auth:"Verified owner session", storage, razorpay,
         email:config.mail ? "Configured — delivery unverified" : "Not configured",
         webhook:hook ? "Configured — delivery unverified" : "Not configured"});
     }

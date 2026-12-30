@@ -1187,6 +1187,7 @@ export default function Shop() {
                   setConfig((p) => ({
                     ...p,
                     admin: false,
+                    role: "guest",
                     email: "",
                     phone: "",
                     emailVerified: false,

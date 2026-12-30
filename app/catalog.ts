@@ -52,6 +52,7 @@ export const defaultStorefront: StorefrontSettings = {
 export type Config = {
   storefront?: StorefrontSettings;
   admin: boolean;
+  role: "guest" | "customer" | "admin" | "owner";
   connected: boolean;
   ready: boolean;
   livePayments: boolean;
@@ -71,6 +72,7 @@ export type Config = {
 export const initialConfig: Config = {
   storefront: defaultStorefront,
   admin: false,
+  role: "guest",
   connected: false,
   ready: false,
   livePayments: false,

@@ -1,8 +1,31 @@
-# Swathi 0.5.0 — production-only storefront
+# Swathi 0.5.1 — production-only storefront
 
 React + TypeScript storefront and Cloudflare Worker API. Product catalogue, inventory, curated collections, coupons, customer profiles, carts, orders, receipts, shipping status and returns use Neon PostgreSQL. Auth is Neon managed Better Auth. Images are stored in Neon Object Storage. Resend supplies verification/recovery email through Neon SMTP and order email through its REST API. Razorpay provides live hosted checkout and signed payment/refund webhooks.
 
 No seeded catalogue, simulated orders, local credentials, temporary verification exceptions, test-payment checkout, fixture suite or local database dependency is included. The existing editorial/category pictures are website artwork, not stock records. Products are published only from records saved in Neon.
+
+## Upgrade: Owner and Admin
+
+This release adds two privileged roles without any additional provider or Cloudflare variable.
+
+| Permission | Owner | Admin |
+|---|---|---|
+| Products, stock, images, collections, coupons | Yes | Yes |
+| Orders, customer records, sales and subscribed newsletter records | Yes | Yes |
+| Storefront settings and provider connection checks | Yes | No |
+| Grant or revoke administrator access | Yes | No |
+
+The original verified identity pinned by `ADMIN_EMAIL` and `ADMIN_USER_ID` is now the sole **Owner**. Retain those existing values; do not replace or concatenate them with a new email or ID. An admin is a separate verified Neon account with a grant held in the existing Neon PostgreSQL database, not a change to the Neon Auth provider's own internal role field.
+
+**Existing installation — run the additive migration before deploying:**
+
+1. Open the same production Neon project/branch used by `DATABASE_URL`, then SQL Editor.
+2. Paste and run all of `neon-owner-admin.sql`. This creates the access table and adds a verified-login timestamp to managed users; it is safe to rerun and does not reset the store. If the Worker uses a restricted database role, ensure that role has SELECT/INSERT/UPDATE access to the new access table and read/write access to the new column. The normal `npm run db:migrate` also includes this migration.
+3. Deploy as described below. Sign out and sign in with your **existing verified owner account**.
+4. Ask the new administrator to create an account, verify the email and sign in once on the upgraded store. Then use **My Account → Admin dashboard → Admin access → Grant admin access** with their exact email.
+5. They must sign out and sign back in with their own password. The dashboard will show Admin rather than Owner. To remove access, open the same owner-only tab and select Remove access.
+
+Grants are pinned to the verified provider identity and email, scoped to the configured owner and Neon branch, and checked on each privileged request. Revocation blocks existing privileged sessions on the next request; the person's account, orders and data are preserved. A fresh grant cannot reactivate an old session. Accounts that verified before the update must sign in once after upgrading to become eligible. Admins cannot grant or revoke roles, promote themselves, or alter owner-only settings. Never share the owner password, API keys or OTP. Owner identity stays pinned in your Worker configuration. External provider password/account changes may require independent shop-session revocation; protect owner and provider dashboard accounts with MFA.
 
 ## Deploy to your existing Cloudflare Worker
 
@@ -29,9 +52,9 @@ npm run deploy
 ## Neon
 
 - Use the same production branch for PostgreSQL, Auth and Object Storage. Save the TLS-enabled Neon connection URI privately in `DATABASE_URL` (`sslmode=require`).
-- If the commerce schema has already been installed on that branch, no migration is required for this update. On a new branch, provide `DATABASE_URL` privately to the shell and run `npm run db:migrate`. This is a repeatable schema installation, not a data reset. Do not point it at the wrong branch. Back up existing data and use a restricted application database role.
+- On an existing installation, run the additive access migration above before deploying. On a new branch, provide `DATABASE_URL` privately to the shell and run `npm run db:migrate`. This is a repeatable schema installation, not a data reset. Do not point it at the wrong branch. Back up existing data and use a restricted application database role.
 - In Neon Auth enable email and password signup/sign-in, **Verify at Sign-up**, Verification code (Email OTP), and revoke sessions on password reset. Add `https://shoppingcart.swathi14.workers.dev` to trusted domains. Copy the exact branch Auth URL.
-- Configure working production email delivery. Existing unverified customers and administrators must verify using a real code before signing in. Use My account → Verify your email → Resend confirmation code, enter the received code, then sign in with the existing password. The admin must use the exact verified email and provider user ID in Cloudflare. Older unverified sessions are refused. Administrator password recovery is handled privately through Neon.
+- Configure working production email delivery. Existing unverified customers and administrators must verify using a real code before signing in. Use My account → Verify your email → Resend confirmation code, enter the received code, then sign in with the existing password. The owner must use the exact verified email and provider user ID in Cloudflare. Older unverified sessions are refused. Owner password recovery is handled privately through Neon; delegated administrators use their own verified accounts.
 - Create a private Object Storage bucket, e.g. `swathi-images`. Copy the branch endpoint, region and scoped read/write credentials from Neon. The Worker signs path-style S3 requests and serves immutable product images via `/api/images/`. Upload actual product JPEG, PNG or WebP pictures from the dashboard (max 4 MB). Rotate expiring credentials.
 
 ## Production runtime variables
@@ -42,8 +65,8 @@ Use Secrets for private values. Settings flagged as optional can be omitted. Nev
 |---|---|
 | DATABASE_URL | Neon TLS Postgres connection URI |
 | NEON_AUTH_BASE_URL | Neon branch Auth URL |
-| ADMIN_EMAIL | Your verified admin email |
-| ADMIN_USER_ID | Exact ID from Neon Auth Users |
+| ADMIN_EMAIL | Your verified owner email (retain its existing value) |
+| ADMIN_USER_ID | Exact owner ID from Neon Auth Users (retain its existing value) |
 | AWS_ENDPOINT_URL_S3 | Neon S3 service endpoint |
 | AWS_REGION | Neon storage region |
 | AWS_ACCESS_KEY_ID | Neon storage credential |
@@ -73,7 +96,7 @@ Events: `payment.captured`, `order.paid`, `refund.processed`. Keep the matching 
 
 Add actual products/prices/stock and approved seller, support and policy details via the admin/dashboard settings and Worker environment. Existing shipping logic is ₹99 below ₹1,999 and free otherwise (before discounts); verify it matches your actual business policy. Receipts are not automatically tax invoices.
 
-After verified admin login, **Admin dashboard → Launch checks → Check live connections** performs read-only PostgreSQL, Neon bucket HEAD and live Razorpay API checks. It uses actual credentials and returns status only. Email and webhook delivery require confirmation from actual provider activity; neither is sent or created by this check. Once production readiness is confirmed, set `SWATHI_OPEN_CHECKOUT=true` in Cloudflare build variables and redeploy. A real provider acceptance/capture/refund and webhook reconciliation must be confirmed before relying on the store for orders. Keep checkout closed if any required connection fails.
+After verified owner login, **Admin dashboard → Launch checks → Check live connections** performs read-only PostgreSQL, Neon bucket HEAD and live Razorpay API checks. It uses actual credentials and returns status only. Email and webhook delivery require confirmation from actual provider activity; neither is sent or created by this check. Once production readiness is confirmed, set `SWATHI_OPEN_CHECKOUT=true` in Cloudflare build variables and redeploy. A real provider acceptance/capture/refund and webhook reconciliation must be confirmed before relying on the store for orders. Keep checkout closed if any required connection fails.
 
 ## Existing database data
 

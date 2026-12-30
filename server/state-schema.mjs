@@ -12,3 +12,21 @@ export const stateMigration = [
   "CREATE TABLE IF NOT EXISTS \"newsletter_subscribers\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"scope\" text NOT NULL,\n\t\"email\" text NOT NULL,\n\t\"created\" text NOT NULL\n)"
 ];
 stateMigration.push(`CREATE TABLE IF NOT EXISTS signup_contacts (provider text NOT NULL,provider_id text NOT NULL,phone text NOT NULL,PRIMARY KEY(provider,provider_id))`);
+
+
+// Additive production access schema: existing users and commerce records remain intact.
+export const accessMigration = [
+  "ALTER TABLE managed_users ADD COLUMN IF NOT EXISTS verified_at text",
+  "CREATE INDEX IF NOT EXISTS managed_users_provider_email_idx ON managed_users(provider,email)",
+  `CREATE TABLE IF NOT EXISTS shop_admin_access (
+     uid text PRIMARY KEY REFERENCES managed_users(uid),
+     provider text NOT NULL,
+     email text NOT NULL,
+     grant_id uuid NOT NULL,
+     owner_tag text NOT NULL,
+     granted_at text NOT NULL,
+     revoked_at text
+  )`,
+  "CREATE INDEX IF NOT EXISTS shop_admin_access_owner_idx ON shop_admin_access(owner_tag,provider) WHERE revoked_at IS NULL"
+];
+stateMigration.push(...accessMigration);

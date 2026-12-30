@@ -16,6 +16,7 @@ type Identity = {
   email: string;
   phone: string;
   admin: boolean;
+  role: "guest" | "customer" | "admin" | "owner";
   emailVerified: boolean;
   phoneVerified: boolean;
 };
@@ -24,6 +25,7 @@ const empty: Identity = {
   email: "",
   phone: "",
   admin: false,
+  role: "guest",
   emailVerified: false,
   phoneVerified: false,
 };
@@ -63,7 +65,7 @@ const reservedAdmin = (e: AuthSettings, email: string, id?: string) =>
   !!e.ADMIN_USER_ID && (email === adminEmail(e) || id === e.ADMIN_USER_ID);
 const managedUid = (e: AuthSettings, id: string) =>
   "neon:" + digest(providerUrl(e) + ":" + id);
-const tag = (e: AuthSettings) => digest(adminEmail(e) + "\0" + providerUrl(e) + ":" + e.ADMIN_USER_ID);
+const ownerTag = (e: AuthSettings) => digest(adminEmail(e) + "\0" + providerUrl(e) + ":" + e.ADMIN_USER_ID);
 export const mailConfigured = (e: AuthSettings) =>
   !!(e.RESEND_API_KEY && e.MAIL_FROM);
 const tokenFrom = (r: Request) =>
@@ -108,8 +110,8 @@ export async function identity(r: Request, e: AuthSettings): Promise<Identity> {
   if (authMode(e) !== "managed") return empty;
   return managedIdentity(e, session);
 }
-async function begin(r: Request, e: AuthSettings, uid: string, admin = false) {
-  const db = e.DB!, token = random(), maxAge = admin ? 3600 * 4 : 3600 * 12;
+async function begin(r: Request, e: AuthSettings, uid: string, privilegedTag: string | null) {
+  const db = e.DB!, token = random(), maxAge = privilegedTag ? 3600 * 4 : 3600 * 12;
   const old = tokenFrom(r);
   await db.batch([
     db
@@ -119,7 +121,7 @@ async function begin(r: Request, e: AuthSettings, uid: string, admin = false) {
       .prepare(
         "INSERT INTO auth_sessions(token,uid,expires,admin_tag) VALUES($1,$2,$3,$4)",
       )
-      .bind(digest(token), uid, now() + maxAge, admin ? tag(e) : null),
+      .bind(digest(token), uid, now() + maxAge, privilegedTag),
   ]);
   return reply({ ok: true }, 200, cookie(r, token, maxAge));
 }
@@ -211,6 +213,7 @@ type ManagedUser = {
   email: string;
   phone: string;
   phone_verified: number;
+  verified_at: string | null;
 };
 const externalUser = z.object({
   id: providerUserId,
@@ -219,6 +222,16 @@ const externalUser = z.object({
   name: z.string().optional(),
 });
 type ExternalUser = z.infer<typeof externalUser>;
+type AdminGrant = { uid: string; email: string; grant_id: string };
+const grantTag = (e: AuthSettings, grant: AdminGrant) =>
+  "delegated-admin-v1:" + digest(ownerTag(e) + "\0" + grant.uid + "\0" + grant.email + "\0" + grant.grant_id);
+
+async function activeGrant(e: AuthSettings, uid: string, email: string) {
+  if (!adminConfigured(e)) return null;
+  return e.DB!.prepare(
+    "SELECT uid,email,grant_id FROM shop_admin_access WHERE uid=$1 AND provider=$2 AND email=$3 AND owner_tag=$4 AND revoked_at IS NULL",
+  ).bind(uid, providerId(e), email, ownerTag(e)).first<AdminGrant>();
+}
 async function managedIdentity(
   e: AuthSettings,
   session: { uid: string; admin_tag: string | null },
@@ -228,35 +241,62 @@ async function managedIdentity(
     .bind(session.uid, providerId(e))
     .first<ManagedUser>();
   if (!c || c.uid !== managedUid(e, c.provider_id)) return empty;
-  const isEligible =
-    adminConfigured(e) &&
-    c.provider_id === e.ADMIN_USER_ID &&
-    c.email === adminEmail(e);
+  const isOwner = adminConfigured(e) && c.provider_id === e.ADMIN_USER_ID && c.email === adminEmail(e);
+  const common = { uid:c.uid, email:c.email, phone:c.phone, emailVerified:true, phoneVerified:!!c.phone_verified };
   if (session.admin_tag) {
-    if (!isEligible || session.admin_tag !== tag(e)) return empty;
-    return {
-      uid: c.uid,
-      email: c.email,
-      phone: c.phone,
-      admin: true,
-      emailVerified: true,
-      phoneVerified: !!c.phone_verified,
-    };
+    // The legacy pinned administrator becomes Owner without changing its Cloudflare secrets.
+    if (isOwner && session.admin_tag === ownerTag(e))
+      return { ...common, admin:true, role:"owner" };
+    if (reservedAdmin(e,c.email,c.provider_id) || !c.verified_at) return empty;
+    // Only sessions minted after password sign-in with a live grant can use admin APIs.
+    // Revoked/reissued grants and older unverified-session tags are never accepted.
+    if (!session.admin_tag.startsWith("delegated-admin-v1:")) return empty;
+    const grant = await activeGrant(e,c.uid,c.email);
+    if (!grant || session.admin_tag !== grantTag(e,grant)) return empty;
+    return { ...common, admin:true, role:"admin" };
   }
-  // Changing administrator configuration never elevates an existing customer session.
-  if (
-    isEligible ||
-    reservedAdmin(e, c.email, c.provider_id)
-  )
-    return empty;
-  return {
-    uid: c.uid,
-    email: c.email,
-    phone: c.phone,
-    admin: false,
-    emailVerified: true,
-    phoneVerified: !!c.phone_verified,
-  };
+  // Existing customer sessions cannot gain privileges when a grant is added.
+  if (isOwner || reservedAdmin(e,c.email,c.provider_id)) return empty;
+  return { ...common, admin:false, role:"customer" };
+}
+
+const accessRequest = z.discriminatedUnion("action",[
+  z.object({action:z.literal("list")}).strict(),
+  z.object({action:z.literal("grant"),email:emailSchema}).strict(),
+  z.object({action:z.literal("revoke"),uid:z.string().regex(/^neon:[a-f0-9]{64}$/),grantId:z.string().uuid()}).strict(),
+]);
+export async function manageAdminAccess(body: unknown, request: Request, e: AuthSettings, who: Identity) {
+  if (who.role !== "owner" || !who.emailVerified || !adminConfigured(e) ||
+      who.uid !== managedUid(e,e.ADMIN_USER_ID!) || who.email !== adminEmail(e))
+    return error("Only the owner can manage administrator access.",403);
+  const db=e.DB!, input=accessRequest.parse(body);
+  if (input.action !== "list" && !(await throttle(db,request,"admin-access",who.uid,30)))
+    return error("Too many access changes. Try again in 15 minutes.",429);
+  if (input.action === "grant") {
+    if (input.email === who.email) return error("This account is already the owner.");
+    // verified_at is written only after Neon accepts a verified password login.
+    const {results:users}=await db.prepare(
+      "SELECT uid,provider_id,email,verified_at FROM managed_users WHERE provider=$1 AND email=$2 AND verified_at IS NOT NULL LIMIT 2"
+    ).bind(providerId(e),input.email).all<Pick<ManagedUser,"uid"|"provider_id"|"email"|"verified_at">>();
+    if (users.length !== 1) return error("Ask this person to register, verify their email and sign in once on the updated store.",409);
+    const target=users[0];
+    if(target.uid !== managedUid(e,target.provider_id) || reservedAdmin(e,target.email,target.provider_id))
+      return error("This account cannot be granted admin access.",409);
+    // A new grant ID cannot revive a session issued before a revocation.
+    await db.prepare(
+      "INSERT INTO shop_admin_access(uid,provider,email,grant_id,owner_tag,granted_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(uid) DO UPDATE SET provider=excluded.provider,email=excluded.email,grant_id=excluded.grant_id,owner_tag=excluded.owner_tag,granted_at=excluded.granted_at,revoked_at=NULL WHERE shop_admin_access.revoked_at IS NOT NULL OR shop_admin_access.owner_tag<>excluded.owner_tag OR shop_admin_access.email<>excluded.email OR shop_admin_access.provider<>excluded.provider"
+    ).bind(target.uid,providerId(e),target.email,crypto.randomUUID(),ownerTag(e),new Date().toISOString()).run();
+  } else if(input.action === "revoke") {
+    // Only the matching current grant may be revoked; no account or commerce data is deleted.
+    const updated = await db.prepare(
+      "UPDATE shop_admin_access SET revoked_at=$1 WHERE uid=$2 AND grant_id=$3 AND owner_tag=$4 AND provider=$5 AND revoked_at IS NULL"
+    ).bind(new Date().toISOString(),input.uid,input.grantId,ownerTag(e),providerId(e)).run();
+    if(!updated.meta.changes) return error("Access changed. Refresh the administrator list.",409);
+  }
+  const {results:admins}=await db.prepare(
+    "SELECT uid,email,grant_id AS \"grantId\",granted_at AS \"grantedAt\" FROM shop_admin_access WHERE owner_tag=$1 AND provider=$2 AND revoked_at IS NULL ORDER BY granted_at DESC"
+  ).bind(ownerTag(e),providerId(e)).all<{uid:string;email:string;grantId:string;grantedAt:string}>();
+  return reply({owner:{email:who.email},admins});
 }
 type ProviderResponse = {
   ok: boolean;
@@ -299,14 +339,14 @@ function authenticatedUser(result: ProviderResponse): ExternalUser | null {
   return result.ok && user.success ? user.data : null;
 }
 async function managedBegin(r: Request, e: AuthSettings, user: ExternalUser) {
-  const pinnedAdmin =
+  const pinnedOwner =
     adminConfigured(e) &&
     user.id === e.ADMIN_USER_ID &&
     user.email === adminEmail(e);
-  const isAdmin = pinnedAdmin && user.emailVerified;
+  const isOwner = pinnedOwner && user.emailVerified;
   if (!user.emailVerified)
     return error("Verify your email before signing in.",403);
-  if (!isAdmin && reservedAdmin(e, user.email, user.id))
+  if (!isOwner && reservedAdmin(e, user.email, user.id))
     return error("Administrator identity is not configured correctly.", 403);
   const db = e.DB!,
     uid = managedUid(e, user.id);
@@ -328,12 +368,12 @@ async function managedBegin(r: Request, e: AuthSettings, user: ExternalUser) {
       .bind(
         uid,
         user.email,
-        isAdmin ? "Administrator" : name.success ? name.data : "Customer",
+        isOwner ? "Owner" : name.success ? name.data : "Customer",
         new Date().toISOString(),
       ),
     db
       .prepare(
-        "INSERT INTO managed_users(uid,provider,provider_id,email,phone) VALUES($1,$2,$3,$4,$5) ON CONFLICT(uid) DO UPDATE SET email=excluded.email",
+        "INSERT INTO managed_users(uid,provider,provider_id,email,phone,verified_at) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(uid) DO UPDATE SET email=excluded.email,verified_at=excluded.verified_at",
       )
       .bind(
         uid,
@@ -341,10 +381,12 @@ async function managedBegin(r: Request, e: AuthSettings, user: ExternalUser) {
         user.id,
         user.email,
         phone.success ? phone.data : "",
+        new Date().toISOString(),
       ),
     db.prepare("UPDATE accounts SET email=$1 WHERE uid=$2").bind(user.email, uid),
   ]);
-  return begin(r, e, uid, isAdmin);
+  const grant = isOwner ? null : await activeGrant(e,uid,user.email);
+  return begin(r,e,uid,isOwner ? ownerTag(e) : grant ? grantTag(e,grant) : null);
 }
 const codeSchema = z
   .string()
@@ -405,9 +447,7 @@ async function managedAuth(
     if(action==="confirm"){
       const res=await provider(e,r,"email-otp/verify-email",{email,otp:code});
       if(!res.ok || res.data.status===false) return error("Invalid or expired email code.");
-      const user=authenticatedUser(res);
-      if(user && user.emailVerified && user.email===email && user.id!==e.ADMIN_USER_ID && typeof res.data.token==="string" && res.data.token) return authStep("PROFILE", () => managedBegin(r,e,user));
-      // Better Auth may verify without creating a session. Never mint one from an email claim alone.
+      // Verification never grants privileges; require a fresh password sign-in.
       return reply({ok:true,signInRequired:true,message:"Email verified. Sign in with your password."});
     }
     const password=z.object({password:newPassword}).parse(body).password;

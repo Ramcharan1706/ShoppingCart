@@ -377,6 +377,7 @@ export function Profile({
         <small>
           <ShieldCheck size={18} />
           {email}
+          {config.role === "owner" ? " · Owner" : config.role === "admin" ? " · Administrator" : ""}
           {config.emailVerified ? " · Verified" : ""}
         </small>
         {config.phone && (
