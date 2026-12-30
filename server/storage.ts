@@ -1,18 +1,11 @@
 import type { ImageStorage } from "./neon-storage";
 import type { ShopDatabase } from "./db";
 import {
-  sample,
   type Account,
-  type Product,
   type Order,
   type Coupon,
 } from "../app/catalog";
 type State<T> = { value: T; revision: number };
-export type Demo = {
-  products: Product[];
-  orders: (Order & { owner: string })[];
-};
-export const demoDefault: Demo = { products: sample, orders: [] };
 export async function getState<T>(
   db: ShopDatabase | undefined,
   id: string,

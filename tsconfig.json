@@ -30,8 +30,6 @@
   "exclude": [
     "node_modules",
     "dist",
-    ".wrangler",
-    ".sites-runtime",
-    ".local-demo"
+    ".wrangler"
   ]
 }

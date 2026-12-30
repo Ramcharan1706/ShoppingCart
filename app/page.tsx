@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import {
   categories,
-  preview,
+  initialConfig,
   single,
   shipping,
   money,
@@ -207,11 +207,7 @@ async function loadRzp() {
   return w.Razorpay!;
 }
 export default function Shop() {
-  const [config, setConfig] = useState<Config>({
-      ...preview,
-      admin: false,
-      demo: false,
-    }),
+  const [config, setConfig] = useState<Config>(initialConfig),
     [products, setProducts] = useState<Product[]>([]),
     [collections, setCollections] = useState<Collection[]>([]),
     [navOpen, setNavOpen] = useState(false),
@@ -439,7 +435,7 @@ export default function Shop() {
         setProducts(products);
         setCollections(collections || []);
         await hydrate(profile);
-        if (profile && !config.demo) {
+        if (profile) {
           const records: Order[] = await api("orders", {});
           setOrders(records);
           const hold = records.find((o) => o.status === "Pending");
@@ -664,7 +660,8 @@ export default function Shop() {
     const id = checkoutRef.current || crypto.randomUUID();
     try {
       if (!profile) throw Error("Sign in first.");
-      if (!config.demo && !config.emailVerified)
+      if (!config.ready) throw Error("Payments are currently closed.");
+      if (!config.emailVerified)
         throw Error("Verify your email in My account before paying.");
       await queue.current;
       if (failed.current) throw Error("Reload to sync your shopping bag.");
@@ -679,15 +676,6 @@ export default function Shop() {
       if (total !== subtotal(items) + shipping(subtotal(items)) - discount)
         throw Error("Check the shopping bag total.");
       const payload = { id, customer, items: bag, total, code: offer?.code };
-      if (config.demo) {
-        await api("demo", payload);
-        apply(undefined);
-        await refetch();
-        confirm("Demo order placed. No money was charged.");
-        open("Order confirmation");
-        wait(false);
-        return;
-      }
       await loadRzp();
       const info = await api("checkout", payload);
       checkoutRef.current = id;
@@ -936,7 +924,7 @@ export default function Shop() {
             <CustomCollections collections={activeCollections} go={go} />
             <Community config={c} />
             {c.storefront?.newsletterEnabled && (
-              <Newsletter config={c} open={open} />
+              <Newsletter open={open} />
             )}
             {recent.length > 0 && (
               <section className="section">
@@ -1135,11 +1123,7 @@ export default function Shop() {
         <div className="footer-bottom">
           <span>© {new Date().getFullYear()} Swathi</span>
           <span>
-            {c.demo
-              ? "Demo storefront · No real payments"
-              : c.ready
-                ? "Secure checkout via Razorpay"
-                : "Payments not yet enabled"}
+            {c.ready ? "Secure checkout via Razorpay" : "Payments not yet enabled"}
           </span>
         </div>
       </footer>
@@ -1246,9 +1230,7 @@ export default function Shop() {
           {panel === "My orders" && (
             <>
               <p className="hint">
-                {c.demo
-                  ? "Demo orders for your account. No payments collected."
-                  : "Orders linked to your Swathi account."}
+                Orders linked to your Swathi account.
               </p>
               <button className="under" onClick={history}>
                 Refresh orders
@@ -1264,7 +1246,6 @@ export default function Shop() {
                   }}
                   orders={orders}
                   requestUpdate={requestUpdate}
-                  demo={c.demo}
                 />
               ) : (
                 <Empty go={startShopping}>No orders yet.</Empty>
@@ -1275,10 +1256,7 @@ export default function Shop() {
             <div className="policy">
               <p>
                 {" "}
-                {policy ||
-                  (c.demo
-                    ? "This is a demonstration store. No orders are shipped or billed. Demo delivery details are discarded. A Swathi account stores your name, email, bag, wishlist, optional address and order history."
-                    : "Online sales are closed until store information is published.")}
+                {policy || "Online sales are closed until store information is published."}
               </p>
               {c.contact && (
                 <a href={"mailto:" + c.contact}>Email customer care</a>
@@ -1543,20 +1521,11 @@ export default function Shop() {
               >
                 Edit shopping bag
               </button>
-              {(c.demo || c.test || !c.ready) && (
-                <p className="hint">
-                  {c.demo
-                    ? "Demo checkout · Use sample details. No charge or delivery."
-                    : !c.ready
-                      ? "Payments are currently closed."
-                      : "Razorpay test mode · No real payments."}
-                </p>
-              )}
+              {!c.ready && <p className="hint">Payments are currently closed.</p>}
               <h3>Delivery in India</h3>
               <AddressFields
                 email={c.email || ""}
                 defaults={profile?.address}
-                demo={c.demo}
               />
               <h3>Order summary</h3>
               {lines.map((l) => (
@@ -1566,8 +1535,7 @@ export default function Shop() {
                 </div>
               ))}
               <Totals base={base} discount={discount} />
-              {!c.demo && (
-                <details>
+              <details>
                   <summary>Shipping, returns and privacy</summary>
                   <p className="policy">
                     {[
@@ -1578,20 +1546,17 @@ export default function Shop() {
                       c.contact,
                     ].join("\n\n")}
                   </p>
-                </details>
-              )}
+              </details>
               <button
                 disabled={
-                  busy || invalid || !lines.length || (!c.demo && !c.ready)
+                  busy || invalid || !lines.length || !c.ready
                 }
                 className="primary full"
               >
                 <LockKeyhole size={16} />
                 {busy
                   ? "Please wait…"
-                  : c.demo
-                    ? "Place demo order"
-                    : "Pay " + money(total) + " with Razorpay"}
+                  : "Pay " + money(total) + " with Razorpay"}
               </button>
             </form>
           )}

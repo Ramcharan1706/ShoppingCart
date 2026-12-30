@@ -13,11 +13,9 @@ import { api, message } from "./client";
 export function AddressFields({
   defaults,
   email,
-  demo = false,
 }: {
   defaults?: Address | null;
   email: string;
-  demo?: boolean;
 }) {
   return (
     <div className="fields">
@@ -42,7 +40,7 @@ export function AddressFields({
             maxLength={n === "phone" ? 10 : n === "pin" ? 6 : 120}
             type={n === "email" ? "email" : n === "phone" ? "tel" : "text"}
             inputMode={["phone", "pin"].includes(n) ? "numeric" : undefined}
-            autoComplete={demo ? "off" : ac}
+            autoComplete={ac}
             pattern={
               n === "phone"
                 ? "[6-9][0-9]{9}"
@@ -84,7 +82,6 @@ export function Profile({
     [visible, reveal] = useState(false),
     [address, toggle] = useState(!!profile?.address),
     [editing, edit] = useState(false),
-    [verify, setVerify] = useState<"email" | "">(""),
     [recoveryEmail, setRecoveryEmail] = useState("");
   function switchMode(next: typeof mode) {
     setMode(next);
@@ -227,19 +224,14 @@ export function Profile({
           )}
           {mode === "login" ? (
             <label>
-              {config.mobileLogin === false
-                ? "Email address"
-                : "Email or mobile number"}
+              Email address
               <input
                 name="identifier"
                 autoComplete="username"
                 required
                 maxLength={254}
-                placeholder={
-                  config.mobileLogin === false
-                    ? "you@example.com"
-                    : "you@example.com or 9876543210"
-                }
+                type="email"
+                placeholder="you@example.com"
               />
             </label>
           ) : (
@@ -279,10 +271,8 @@ export function Profile({
                 name="code"
                 autoComplete="one-time-code"
                 required
-                maxLength={config.authMode === "managed" ? 10 : 43}
-                inputMode={
-                  config.authMode === "managed" ? "numeric" : undefined
-                }
+                maxLength={10}
+                inputMode="numeric"
               />
             </label>
           )}
@@ -342,7 +332,7 @@ export function Profile({
               Back to sign in
             </button>
           ) : null}
-          {mode === "login" && config.authMode === "managed" && config.signupVerificationRequired !== false && (
+          {mode === "login" && config.authMode === "managed" && (
             <button
               className="under"
               type="button"
@@ -374,11 +364,7 @@ export function Profile({
           )}
           {mode === "register" && (
             <small>
-              {config.authMode === "managed"
-                ? config.signupVerificationRequired === false
-                  ? "Your mobile number is used for delivery only."
-                  : "Confirm your email to activate your account. Your mobile number is used for delivery only."
-                : "This local demo does not send live verification messages by default."}
+              Confirm your email to activate your account. Your mobile number is used for delivery only.
             </small>
           )}
         </form>
@@ -391,7 +377,7 @@ export function Profile({
         <small>
           <ShieldCheck size={18} />
           {email}
-          {config.emailVerified ? " · Verified" : config.signupVerificationRequired === false ? " · Not verified" : ""}
+          {config.emailVerified ? " · Verified" : ""}
         </small>
         {config.phone && (
           <small>
@@ -400,53 +386,6 @@ export function Profile({
           </small>
         )}
       </div>
-      {!config.admin && (
-        <div className="verification">
-          {!config.emailVerified && config.signupVerificationRequired !== false && (
-            <button
-              className="secondary full"
-              disabled={busy || !config.mail}
-              onClick={() =>
-                perform(async () => {
-                  await api("auth/email-send", {});
-                  setVerify("email");
-                  say("Check your email for the verification code.");
-                })
-              }
-            >
-              {config.mail ? "Verify email" : "Email verification unavailable"}
-            </button>
-          )}
-          {verify && (
-            <form
-              className="profile"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const data = Object.fromEntries(new FormData(e.currentTarget));
-                void perform(async () => {
-                  await api("auth/" + verify + "-confirm", data);
-                  setVerify("");
-                  await onRefresh();
-                  say("Contact verified.");
-                });
-              }}
-            >
-              <label>
-                Verification code
-                <input
-                  name="code"
-                  autoComplete="one-time-code"
-                  required
-                  maxLength={43}
-                />
-              </label>
-              <button className="primary full" disabled={busy}>
-                Confirm code
-              </button>
-            </form>
-          )}
-        </div>
-      )}
       {!editing ? (
         <button
           className="under"
@@ -515,7 +454,6 @@ export function Profile({
             await onLogout();
             switchMode("login");
             edit(false);
-            setVerify("");
           })
         }
       >

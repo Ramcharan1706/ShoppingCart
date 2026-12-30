@@ -5,7 +5,6 @@ import {
   categories,
   money,
   nextStage,
-  sample,
   type Order,
   type Config,
   type Coupon,
@@ -20,12 +19,10 @@ export function Orders({
   orders,
   advance,
   requestUpdate,
-  demo,
   resolve,
   resume,
 }: {
   resume?: (o: Order) => void;
-  demo?: boolean;
   requestUpdate?: (o: Order, request: string) => Promise<void>;
   resolve?: (o: Order, approve: boolean) => Promise<void>;
   orders: Order[];
@@ -86,19 +83,7 @@ export function Orders({
               {o.request} requested
               {resolve && (
                 <div className="spread">
-                  {demo ? (
-                    <button className="under" onClick={() => resolve(o, true)}>
-                      Approve demo refund
-                    </button>
-                  ) : (
-                    <a
-                      href="https://dashboard.razorpay.com/"
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      Process in Razorpay
-                    </a>
-                  )}
+                  <a href="https://dashboard.razorpay.com/" target="_blank" rel="noreferrer">Process in Razorpay</a>
                   <button className="under" onClick={() => resolve(o, false)}>
                     Decline request
                   </button>
@@ -126,7 +111,7 @@ export function Orders({
           {!advance && !["Expired", "Pending"].includes(o.status) && (
             <button
               className="under receipt"
-              onClick={() => receipt(o, !!demo)}
+              onClick={() => receipt(o)}
             >
               Download receipt
             </button>
@@ -175,7 +160,7 @@ export function Admin({
   storeSettings,
   go,
 }: Props) {
-  const [tab, set] = useState("Products"),
+  const [selectedTab, set] = useState("Products"),
     [list, update] = useState<Order[]>([]),
     [customers, people] = useState<
       { name: string; email: string; created: string }[]
@@ -187,7 +172,10 @@ export function Admin({
     [edit, pick] = useState<Product | null>(null),
     [status, say] = useState(""),
     [busy, wait] = useState(false),
-    [q, query] = useState("");
+    [q, query] = useState(""),
+    [connections, setConnections] = useState<Record<string,string>>({}),
+    [checking, setChecking] = useState(false);
+  const tab = selectedTab;
   async function refresh() {
     try {
       if (c.admin) update(await api("admin/orders", {}));
@@ -241,6 +229,13 @@ export function Admin({
       api("admin/newsletter", {})
         .then(setSubscribers)
         .catch((e) => say(message(e)));
+  }
+  async function checkConnections() {
+    setChecking(true);
+    say("");
+    try { setConnections(await api("admin/connections", {})); }
+    catch(e) { say(message(e)); }
+    finally { setChecking(false); }
   }
   async function coupon(data?: Coupon) {
     try {
@@ -296,12 +291,6 @@ export function Admin({
           View shop
         </button>
       </div>
-      {c.demo && (
-        <p className="hint">
-          Demo mode · Sample inventory and orders are separate from Neon. No
-          payments are taken.
-        </p>
-      )}
       <div className="metrics">
         {[
           [
@@ -327,8 +316,7 @@ export function Admin({
         {[
           "Products",
           "Collections",
-          "Orders",
-          "Customers",
+          "Orders", "Customers",
           "Coupons",
           ...(c.storefront?.newsletterEnabled ? ["Newsletter"] : []),
           "Store settings",
@@ -393,9 +381,7 @@ export function Admin({
             </button>
           </div>
           <p className="hint">
-            {c.demo
-              ? "Demo list only."
-              : "Use only for consented Swathi updates. Honour unsubscribe and privacy requests."}{" "}
+            Use only for consented Swathi updates. Honour unsubscribe and privacy requests.{" "}
             No automated campaigns are sent.
           </p>
           {subscribers.map((x) => (
@@ -521,13 +507,14 @@ export function Admin({
                 onClick={() => {
                   say("");
                   pick({
-                    ...sample[0],
+                    category: categories[0],
+                    active: false,
                     image: "",
                     id: crypto.randomUUID(),
                     name: "",
                     description: "",
                     price: 0,
-                    stock: { "One size": 1 },
+                    stock: { "One size": 0 },
                     revision: 0,
                   });
                 }}
@@ -601,7 +588,6 @@ export function Admin({
             Export orders & sales
           </button>
           <Orders
-            demo={c.demo}
             resolve={resolve}
             orders={list.filter((o) =>
               [o.id, o.status, o.customer?.name, o.customer?.phone]
@@ -617,16 +603,16 @@ export function Admin({
       {tab === "Launch checks" && (
         <div className="checks">
           <p>
-            Configuration checks only. Complete a test payment and confirm the
-            webhook before opening sales.
+            Review production settings and check the real provider connections without creating orders or sending email.
           </p>
           {[
             [c.connected, "Neon database connected"],
             [c.admin, "Admin identity verified"],
             [c.mail, "Order confirmation email settings"],
-            [c.authMode === "managed", "Managed authentication connected"],
+            [c.authMode === "managed", "Managed authentication configured"],
+            [c.storageConfigured, "Neon object storage configured"],
             [
-              products.some((p) => p.active && units(p) > 0) && !c.demo,
+              products.some((p) => p.active && units(p) > 0),
               "Inventory available in Neon",
             ],
             [c.seller && c.contact, "Seller and support information"],
@@ -635,13 +621,20 @@ export function Admin({
               "Shipping, return and privacy policies",
             ],
             [c.ready, "Payment credentials supplied and checkout enabled"],
-            [!c.test, "Live Razorpay key selected"],
+            [c.livePayments, "Live Razorpay key selected"],
           ].map(([ok, k]) => (
             <p key={String(k)}>
               {ok ? <Check /> : <Minus />}
               {k} · {ok ? "Ready" : "Pending"}
             </p>
           ))}
+          <button className="secondary" disabled={checking} onClick={checkConnections}>
+            {checking ? "Checking connections…" : "Check live connections"}
+          </button>
+          {Object.entries(connections).map(([key,value]) => (
+            <p key={key}><strong>{({database:"Neon database",auth:"Neon Auth",storage:"Neon Storage",razorpay:"Razorpay live API",email:"Resend email",webhook:"Razorpay webhook"} as Record<string,string>)[key]}</strong> · {value}</p>
+          ))}
+          <small>Read-only checks do not establish successful payment capture, webhook delivery or email delivery.</small>
         </div>
       )}
     </div>
@@ -865,11 +858,11 @@ function download(name: string, body: string, type: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
-function receipt(o: Order, demo: boolean) {
+function receipt(o: Order) {
   const base = o.items.reduce((n, l) => n + l.price * l.qty, 0);
   const body = [
     "SWATHI",
-    demo ? "DEMO RECEIPT · NO CHARGE" : "ORDER RECEIPT",
+    "ORDER RECEIPT",
     o.id,
     new Date(o.created).toLocaleDateString("en-IN"),
     o.status,

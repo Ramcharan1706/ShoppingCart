@@ -7,7 +7,6 @@ import {
   throttle,
   managedConfigured,
   mailConfigured,
-  skipSignupVerification,
   type AuthSettings,
 } from "./auth";
 import {
@@ -16,14 +15,12 @@ import {
   coupons,
   account,
   clearCart,
-  demoDefault,
   upload,
 } from "./storage";
 import {
   discountFor,
   paidStatus,
   type Collection,
-  retiredDemoCollectionIds,
   type StorefrontSettings,
 } from "../app/catalog";
 import { neon } from "@neondatabase/serverless";
@@ -37,7 +34,7 @@ import {
   type Product,
 } from "../app/catalog";
 import { neonDatabase } from "./db";
-import { imageStorage, type ImageStorage, type StorageSettings } from "./neon-storage";
+import { imageStorage, storageConfigured, type StorageSettings } from "./neon-storage";
 type Settings = Partial<
   Record<
     | "DATABASE_URL"
@@ -59,7 +56,7 @@ type Settings = Partial<
     string
   >
 > &
-  AuthSettings & StorageSettings & { IMAGES?: ImageStorage };
+  AuthSettings & StorageSettings;
 type SQL = ReturnType<typeof neon<false, false>>;
 const json = (data: unknown, status = 200) =>
   Response.json(data, {
@@ -330,7 +327,7 @@ export async function shop(request: Request, e: Settings) {
       RAZORPAY_WEBHOOK_SECRET: hook,
     } = e;
     if (request.method === "GET" && action.startsWith("images/")) {
-      const images = e.IMAGES || imageStorage(e);
+      const images = imageStorage(e);
       if (!images) return error("Image unavailable.",404);
       const name = action.slice(7);
       const file =
@@ -346,28 +343,24 @@ export async function shop(request: Request, e: Settings) {
         },
       });
     }
-    // Production has one database and one image store; tests/local demo inject adapters.
-    if (!e.DB && db) e = { ...e, DB: neonDatabase(db) };
+    if (!db) return error("Store database is not configured.", 503);
+    e = { ...e, DB: neonDatabase(db) };
     const who = await identity(request, e);
     const { email, uid, admin } = who;
-    const demo = !db && !key && !secret && (authMode(e) === "demo" || !!e.DB);
     const store = e.DB;
     if (action.startsWith("admin/") && !admin)
       return error("Access denied.", 403);
     const config = {
-      demo,
       admin,
       authMode: authMode(e),
-      mobileLogin: authMode(e) === "demo",
       phone: who.phone,
       emailVerified: who.emailVerified,
-      signupVerificationRequired: !skipSignupVerification(e),
       phoneVerified: who.phoneVerified,
-      sms: false,
       email: uid ? email : "",
       mail: !!(e.RESEND_API_KEY && e.MAIL_FROM),
       connected: !!db,
-      test: !key?.startsWith("rzp_live_"),
+      livePayments: !!key?.startsWith("rzp_live_"),
+      storageConfigured: storageConfigured(e),
       contact: e.SUPPORT_EMAIL || "",
       seller: e.SELLER_DETAILS || "",
       returns: e.RETURN_POLICY || "",
@@ -376,11 +369,11 @@ export async function shop(request: Request, e: Settings) {
       ready: !!(
         store &&
         db &&
-        key &&
+        key?.startsWith("rzp_live_") &&
         secret &&
         hook &&
         managedConfigured(e) &&
-        !skipSignupVerification(e) &&
+        storageConfigured(e) &&
         adminConfigured(e) &&
         mailConfigured(e) &&
         e.SUPPORT_EMAIL &&
@@ -400,26 +393,15 @@ export async function shop(request: Request, e: Settings) {
       const curated = (
         await getState<Collection[]>(
           store,
-          demo ? "demo-collections" : "collections",
+          "collections",
           [],
         )
       ).value;
       const collections = curated.filter(
         (x) =>
-          (!demo || !retiredDemoCollectionIds.has(x.id)) && (admin || x.active),
+          admin || x.active,
       );
       if (profile) profile.email = email;
-      if (!db) {
-        const demoData = await getState(store, "demo", demoDefault);
-        return json({
-          config: storeConfig,
-          profile,
-          collections,
-          products: demo
-            ? demoData.value.products.filter((p) => admin || p.active)
-            : [],
-        });
-      }
       const sql = await connect(db);
       await sql`SELECT amara_release()`;
       return json({
@@ -433,7 +415,7 @@ export async function shop(request: Request, e: Settings) {
     if (action !== "webhook" && request.headers.get("origin") !== url.origin)
       return error("Request denied.", 403);
     if (action === "admin/upload") {
-      const images = e.IMAGES || imageStorage(e);
+      const images = imageStorage(e);
       if (!images) return error("Image storage is not configured.",503);
       const path = await upload(request, images);
       return path
@@ -456,7 +438,7 @@ export async function shop(request: Request, e: Settings) {
         ))
       )
         return error("Invalid signature.", 401);
-      if (!db) return error("Payments unavailable.", 503);
+      if (!key?.startsWith("rzp_live_") || !secret) return error("Live payments are not configured.", 503);
       const event = JSON.parse(raw);
       if (event.event === "refund.processed") {
         const refund = event.payload.refund.entity;
@@ -478,9 +460,9 @@ export async function shop(request: Request, e: Settings) {
       return json({ ok: true });
     }
     const body = JSON.parse(raw);
-    if (!store) return error("Storage is unavailable.", 403);
+    if (!store) return error("Storage is unavailable.", 503);
     if (action.startsWith("auth/"))
-      return await auth(action.slice(5), body, request, e, who);
+      return await auth(action.slice(5), body, request, e);
     if (action === "newsletter") {
       if (!(await storefrontSettings(e)).value.newsletterEnabled)
         return error("Email newsletter is currently disabled.", 410);
@@ -493,7 +475,7 @@ export async function shop(request: Request, e: Settings) {
         .parse(body.email);
       if (body.consent !== true)
         return error("Please confirm that you consent to receiving updates.");
-      if (!demo && (!e.PRIVACY_POLICY || !e.SUPPORT_EMAIL))
+      if (!e.PRIVACY_POLICY || !e.SUPPORT_EMAIL)
         return error("Newsletter sign-up is not open yet.", 503);
       // Use durable rate limits for this public write endpoint.
       if (!(await throttle(store, request, "newsletter", email, 5)))
@@ -503,13 +485,13 @@ export async function shop(request: Request, e: Settings) {
           "INSERT INTO newsletter_subscribers(id,scope,email,created) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
         )
         .bind(
-          (demo ? "demo:" : "live:") + email,
-          demo ? "demo" : "live",
+          "live:" + email,
+          "live",
           email,
           new Date().toISOString(),
         )
         .run();
-      return json({ ok: true, demo });
+      return json({ ok: true });
     }
     if (action === "coupon") {
       const code = str(24).parse(body.code).toUpperCase();
@@ -519,6 +501,26 @@ export async function shop(request: Request, e: Settings) {
       return offer ? json(offer) : error("This code is not valid.");
     }
     if (!uid) return error("Please sign in to continue.", 401);
+    if (action === "admin/connections") {
+      // Only a verified administrator may initiate read-only provider checks.
+      const check = async (configured:boolean, probe:()=>Promise<boolean>) => {
+        if(!configured) return "Not configured";
+        try { return await probe() ? "Connected" : "Connection failed"; }
+        catch { return "Connection failed"; }
+      };
+      const [database, storage, razorpay] = await Promise.all([
+        check(true, async () => !!await store.prepare("SELECT 1 AS ok").first()),
+        check(config.storageConfigured, async () => !!await imageStorage(e)?.check()),
+        check(config.livePayments && !!secret, async () => {
+          // Fetch at most one order. Do not return any provider order data.
+          await gateway(e, "orders?count=1");
+          return true;
+        }),
+      ]);
+      return json({database, auth:"Verified admin session", storage, razorpay,
+        email:config.mail ? "Configured — delivery unverified" : "Not configured",
+        webhook:hook ? "Configured — delivery unverified" : "Not configured"});
+    }
     if (action === "admin/storefront") {
       const state = await storefrontSettings(e);
       if (
@@ -547,7 +549,7 @@ export async function shop(request: Request, e: Settings) {
             .prepare(
               "SELECT email,created FROM newsletter_subscribers WHERE scope=$1 ORDER BY created DESC LIMIT 1000",
             )
-            .bind(demo ? "demo" : "live")
+            .bind("live")
             .all()
         ).results,
       );
@@ -555,30 +557,18 @@ export async function shop(request: Request, e: Settings) {
     if (action === "admin/collections") {
       const state = await getState<Collection[]>(
         store,
-        demo ? "demo-collections" : "collections",
+        "collections",
         [],
       );
       if (body.id) {
-        if (!demo && !db)
-          return error(
-            "Configure inventory storage before publishing collections.",
-            503,
-          );
         const data = collectionFields.parse(body);
-        if (demo && retiredDemoCollectionIds.has(data.id))
-          return error(
-            "This starter collection is retired. Create a new collection instead.",
-            410,
-          );
         const current = state.value.find((x) => x.id === data.id);
         if ((current?.revision || 0) !== data.revision)
           return error("Collection changed. Refresh and try again.", 409);
         if (!current && state.value.length >= 100)
           return error("Collection limit reached.");
         // Only assign valid product IDs. Hidden products can be curated but never become visible through a collection.
-        const available = demo
-          ? (await getState(store, "demo", demoDefault)).value.products
-          : await catalog(await connect(db!), true);
+        const available = await catalog(await connect(db), true);
         const ids = new Set(available.map((x) => x.id));
         if (data.productIds.some((id) => !ids.has(id)))
           return error("One or more products no longer exist.", 409);
@@ -589,14 +579,14 @@ export async function shop(request: Request, e: Settings) {
         if (
           !(await putState(
             store,
-            demo ? "demo-collections" : "collections",
+            "collections",
             state,
           ))
         )
           return error("Collection changed. Refresh and try again.", 409);
       }
       return json(
-        state.value.filter((c) => !demo || !retiredDemoCollectionIds.has(c.id)),
+        state.value,
       );
     }
     if (action === "admin/customers")
@@ -604,9 +594,7 @@ export async function shop(request: Request, e: Settings) {
         (
           await store
             .prepare(
-              authMode(e) === "managed"
-                ? "SELECT a.name,a.email,a.created FROM accounts a JOIN managed_users c ON c.uid=a.uid WHERE a.uid<>$1 ORDER BY a.created DESC LIMIT 500"
-                : "SELECT a.name,a.email,a.created FROM accounts a JOIN credentials c ON c.uid=a.uid WHERE a.uid<>$1 ORDER BY a.created DESC LIMIT 500",
+              "SELECT a.name,a.email,a.created FROM accounts a JOIN managed_users c ON c.uid=a.uid WHERE a.uid<>$1 ORDER BY a.created DESC LIMIT 500",
             )
             .bind(uid)
             .all()
@@ -684,16 +672,6 @@ export async function shop(request: Request, e: Settings) {
         );
       return json({ version: data.version + 1 });
     }
-    const conflict = () =>
-      error("Inventory changed. Refresh before editing again.", 409);
-    const orderChange = () =>
-      z
-        .object({
-          id: ref,
-          status: z.enum(["Paid", "Packed", "Shipped"]),
-          tracking: str(150).optional(),
-        })
-        .parse(body);
     const requestChange = () =>
       z.object({ id: ref, request: z.enum(["Cancel", "Return"]) }).parse(body);
     const calc = async (base: number, code?: string) => {
@@ -703,104 +681,6 @@ export async function shop(request: Request, e: Settings) {
       );
       return offer ? discountFor(base, offer) : -1;
     };
-    if (demo) {
-      const state = await getState(store, "demo", demoDefault);
-      const { products, orders } = state.value;
-      if (action === "admin/orders")
-        return json(orders.map(({ owner, ...order }) => order));
-      if (action === "orders")
-        return json(
-          orders.filter((o) => o.owner === uid).map(({ owner, ...o }) => o),
-        );
-      if (action === "admin/product") {
-        const input = product.parse(body),
-          index = products.findIndex((p) => p.id === input.id);
-        if (input.revision !== (products[index]?.revision || 0))
-          return conflict();
-        input.revision++;
-        if (index === -1) products.unshift(input);
-        else products[index] = input;
-        return (await putState(store, "demo", state))
-          ? json(products)
-          : conflict();
-      }
-      if (action === "admin/advance") {
-        const { id, status, tracking } = orderChange();
-        const order = orders.find(
-          (o) => o.id === id && o.status === status && !o.request,
-        );
-        if (!order || (status === "Packed" && !tracking))
-          return error("Check the order and tracking number.");
-        order.status = nextStage[status];
-        if (tracking) order.tracking = tracking;
-      } else if (action === "request") {
-        const data = requestChange();
-        const order = orders.find(
-          (o) => o.owner === uid && o.id === data.id && !o.request,
-        );
-        if (
-          !order ||
-          !(data.request === "Cancel"
-            ? ["Paid", "Packed"].includes(order.status)
-            : order.status === "Delivered")
-        )
-          return error("Order cannot be changed.");
-        order.request = data.request;
-      } else if (action === "admin/resolve") {
-        const order = orders.find(
-          (o) => o.id === ref.parse(body.id) && o.request,
-        );
-        if (!order) return conflict();
-        if (body.approve === true) {
-          order.status = "Refunded";
-          order.refunded = order.total * 100;
-          for (const l of order.items) {
-            const p = products.find((x) => x.id === l.id);
-            if (p) {
-              p.stock[l.size] = (p.stock[l.size] || 0) + l.qty;
-              p.revision++;
-            }
-          }
-        }
-        delete order.request;
-      } else if (action === "demo") {
-        const { id, items, total, code } = checkout.parse(body);
-        if (orders.some((o) => o.id === id))
-          return error("Order already submitted.", 409);
-        let lines;
-        try {
-          lines = priceCart(items, products);
-        } catch {
-          return conflict();
-        }
-        const base = subtotal(lines),
-          discount = await calc(base, code);
-        if (discount < 0 || base + shipping(base) - discount !== total)
-          return error("Review your order total.");
-        for (const l of lines) {
-          const p = products.find((p) => p.id === l.id)!;
-          p.stock[l.size] -= l.qty;
-          p.revision++;
-        }
-        orders.unshift({
-          owner: uid,
-          id,
-          items: lines,
-          total,
-          discount,
-          code,
-          status: "Paid",
-          created: new Date().toISOString(),
-        });
-        if (!(await putState(store, "demo", state))) return conflict();
-        await clearCart(store, uid, lines);
-        return json({ products: products.filter((p) => admin || p.active) });
-      } else return error("Live checkout is disabled.", 403);
-      return (await putState(store, "demo", state))
-        ? json({ ok: true })
-        : conflict();
-    }
-    if (!db) return error("Store not configured.", 503);
     const sql = await connect(db);
     if (action === "request") {
       const data = requestChange();
@@ -930,7 +810,7 @@ export async function shop(request: Request, e: Settings) {
         return error("Could not start Razorpay. No charge was made.", 502);
       }
     }
-    if (action === "verify" && secret) {
+    if (action === "verify" && key?.startsWith("rzp_live_") && secret) {
       const {
         id,
         razorpay_payment_id: pid,

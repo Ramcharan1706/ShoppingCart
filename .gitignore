@@ -1,8 +1,6 @@
 /node_modules/
 /dist/
 /.wrangler/
-/.sites-runtime/
-/coverage/
 *.tsbuildinfo
 .env*
 !.env.example
@@ -11,5 +9,3 @@
 .production-secrets.json
 npm-debug.log*
 .DS_Store
-
-/.local-demo/

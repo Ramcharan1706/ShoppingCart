@@ -40,7 +40,7 @@ export function CustomCollections({
     </section>
   );
 }
-export function Newsletter({ config, open }: { config: Config; open: Go }) {
+export function Newsletter({ open }: { open: Go }) {
   const [email, setEmail] = useState(""),
     [consent, setConsent] = useState(false),
     [status, setStatus] = useState(""),
@@ -54,9 +54,7 @@ export function Newsletter({ config, open }: { config: Config; open: Go }) {
           Stay in the <em>loop.</em>
         </h2>
         <p>
-          {config.demo
-            ? "Preview the sign-up experience. Use a sample email; no campaign is sent."
-            : "Sign up for collection updates and news from Swathi."}
+          Sign up for collection updates and news from Swathi.
         </p>
       </div>
       <form
@@ -67,11 +65,7 @@ export function Newsletter({ config, open }: { config: Config; open: Go }) {
           setError(false);
           try {
             await api("newsletter", { email, consent });
-            setStatus(
-              config.demo
-                ? "Demo subscription saved. No email is sent."
-                : "You're on the list. Subscription saved.",
-            );
+            setStatus("You’re on the list. Subscription saved.");
             setEmail("");
             setConsent(false);
           } catch (err) {
