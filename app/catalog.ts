@@ -65,6 +65,7 @@ export type Config = {
   mail?: boolean;
   phone?: string;
   emailVerified?: boolean;
+  signupVerificationRequired?: boolean;
   phoneVerified?: boolean;
   sms?: boolean;
   authMode?: "managed" | "demo" | "disabled";

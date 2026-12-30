@@ -272,3 +272,58 @@ test("Neon trusted-origin misconfiguration is not misreported as bad credentials
   assert.match(body.error,/AUTH-ORIGIN/);
   assert.doesNotMatch(body.error,/upstream private details/);
 });
+
+test("Temporary no-OTP registration and login keep emails unverified; strict mode revokes unverified sessions", async (t) => {
+  const env = { DB: database(), REQUIRE_EMAIL_VERIFICATION:"false" };
+  const mock = mockNeonAuth(env);
+  mock.disableConfirmations();
+  const original = globalThis.fetch;
+  const paths = [];
+  t.after(() => globalThis.fetch = original);
+  globalThis.fetch = async (url, opts) => {
+    paths.push(String(url).split("/auth/").at(-1));
+    return mock.fetch(url,opts);
+  };
+  const buyer=session(env);
+  const data={name:"Temporary Customer",email:"skip-otp@example.com",phone:"9876543210",password};
+  const register=await call(buyer,"auth/register",data);
+  assert.equal(register.status,200);
+  assert.match(register.headers.get("set-cookie"), /HttpOnly/);
+  assert.equal((await register.json()).verificationRequired,undefined);
+  let store=await (await call(buyer,"store")).json();
+  assert.equal(store.profile.name,"Temporary Customer");
+  assert.equal(store.config.emailVerified,false);
+  assert.equal(store.config.signupVerificationRequired,false);
+  assert.equal(store.config.ready,false);
+  assert.equal((await call(buyer,"admin/orders",{})).status,403);
+  assert.equal(paths.some(p=>p.includes("email-otp")),false);
+  assert.equal((await call(buyer,"auth/logout",{})).status,200);
+  assert.equal((await call(buyer,"auth/login",{identifier:data.email,password:"incorrect"})).status,401);
+  assert.equal((await call(buyer,"auth/login",{identifier:data.email,password})).status,200);
+  // Simulate the newly pinned admin ID of an unverified person. No privilege.
+  env.ADMIN_EMAIL=data.email; env.ADMIN_USER_ID=mock.users.get(data.email).id;
+  assert.equal((await call(buyer,"admin/orders",{})).status,403);
+  assert.equal((await call(buyer,"auth/login",{identifier:data.email,password})).status,403);
+  env.ADMIN_EMAIL=mock.admin.email; env.ADMIN_USER_ID=mock.admin.id;
+  // Legitimately verified administrator can still sign in.
+  const staff=await administrator(env);
+  assert.equal((await call(staff,"admin/orders",{})).status,200);
+  // User created before temporary mode can also log in after Neon changes.
+  const earlier={id:crypto.randomUUID(),email:"earlier@example.com",emailVerified:false,name:"Previous account",password};
+  mock.users.set(earlier.email,earlier);
+  const previous=session(env);
+  assert.equal((await call(previous,"auth/login",{identifier:earlier.email,password})).status,200);
+  assert.equal((await (await call(previous,"store")).json()).config.emailVerified,false);
+  // A runtime flag change must take effect for existing sessions immediately.
+  env.REQUIRE_EMAIL_VERIFICATION="true";
+  assert.equal((await (await call(buyer,"store")).json()).profile,null);
+  assert.equal((await (await call(previous,"store")).json()).profile,null);
+  assert.equal((await call(previous,"auth/login",{identifier:earlier.email,password})).status,401);
+  mock.enableConfirmations();
+  assert.equal((await call(previous,"auth/resend",{email:earlier.email})).status,200);
+  assert.equal((await call(previous,"auth/confirm",{email:earlier.email,code:otp})).status,200);
+  assert.equal((await call(previous,"auth/login",{identifier:earlier.email,password})).status,200);
+  store=await (await call(previous,"store")).json();
+  assert.equal(store.config.emailVerified,true);
+  assert.equal(store.config.signupVerificationRequired,true);
+});

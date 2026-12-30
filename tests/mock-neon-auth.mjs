@@ -15,12 +15,12 @@ export function mockNeonAuth(env,{adminEmail="admin@example.com",password="Test-
   let user=users.get(body.email);
   if(path==="sign-up/email"){
    if(user)return response({},409);
-   user={id:crypto.randomUUID(),email:body.email,password:body.password,name:body.name,emailVerified:!verify,otpIssued:verify};
+   user={id:crypto.randomUUID(),email:body.email,password:body.password,name:body.name,emailVerified:false,otpIssued:verify};
    users.set(body.email,user);
    return verify?response({token:null,user:view(user)}):session(user);
   }
   if(path==="sign-in/email"){
-   if(!user||!user.emailVerified||user.password!==body.password)return response({},401);
+   if(!user||(verify&&!user.emailVerified)||user.password!==body.password)return response({},401);
    return session(user);
   }
   if(path==="email-otp/send-verification-otp"){if(user&&!user.emailVerified)user.otpIssued=true;return response({success:true});}
@@ -37,5 +37,5 @@ export function mockNeonAuth(env,{adminEmail="admin@example.com",password="Test-
   }
   throw Error("Unexpected Neon authentication endpoint: "+path);
  }
- return {users,fetch:fetchMock,admin,disableConfirmations(){verify=false;}};
+ return {users,fetch:fetchMock,admin,disableConfirmations(){verify=false;},enableConfirmations(){verify=true;}};
 }

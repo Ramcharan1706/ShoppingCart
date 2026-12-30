@@ -7,3 +7,4 @@ const run=(args)=>{
 };
 run(["node_modules/wrangler/bin/wrangler.js","deploy","--config","dist/standalone/wrangler.json","--dry-run","--outdir",dir]);
 run(["--import","tsx","tests/worker-runtime.mjs",resolve(dir,"standalone.js")]);
+run(["--import","tsx","tests/worker-runtime.mjs",resolve(dir,"standalone.js"),"--no-otp"]);

@@ -1,4 +1,4 @@
-# Swathi 0.4.1 — consolidated standalone ecommerce store
+# Swathi 0.4.2 — consolidated standalone ecommerce store
 
 A React/TypeScript storefront for Indian dresses, jewellery and accessories. Includes catalogue, collections, stock by size, wishlist/cart, coupons, customer accounts, orders, returns/refunds, admin, receipts and checkout. The standalone app does not require ChatGPT or a Node server in production.
 
@@ -114,6 +114,7 @@ For local managed staging via Wrangler, build, run `npm run standalone:config`, 
 |---|---|
 | DATABASE_URL | Neon TLS Postgres URI |
 | NEON_AUTH_BASE_URL | Exact Neon Auth branch URL |
+| REQUIRE_EMAIL_VERIFICATION | Optional; false enables temporary unverified customer testing and closes checkout. Default true. |
 | AWS_ENDPOINT_URL_S3 | Neon bucket service endpoint (not bucket URL) |
 | AWS_REGION | Storage region from Neon |
 | AWS_ACCESS_KEY_ID | Branch-scoped storage key |
@@ -148,6 +149,20 @@ Set the flag to false and redeploy to stop new checkout while preserving signed 
 Required staging tests: managed identity signup/login/reset, admin isolation, real image upload and retrieval, cache, quotas and Worker CPU, profile/cart across devices, concurrent stock reservations, server totals, pending/replayed/late payment callbacks, order tracking, cancellations and refunds, email delivery, responsive UI, backups and restoration. Monitor errors and remaining free allowances; set provider budget/usage alerts where available. Test with provider credentials before any live order; do not assume local mocks establish production reliability.
 
 ## 7. Upgrade from the prior standalone release
+
+### 0.4.2: Temporary signup without email verification
+
+Use only for pre-launch testing. Keep checkout disabled.
+
+1. Deploy this source update using the existing Worker and deployment commands.
+2. On the production Neon branch, under Auth settings for email/password, turn **Verify at Sign-up** OFF. If shown separately, turn off the requirement to verify before signing in and automatic verification emails at signup/sign-in. Leave email/password signup and sign-in enabled.
+3. In Cloudflare > shoppingcart > Settings > Variables and Secrets, add a Production plain-text variable `REQUIRE_EMAIL_VERIFICATION=false`. This is optional and secure-by-default: without the literal value `false`, verification is required. Save/deploy the variable.
+4. Sign in with your existing Neon email and password, or create a new customer account; the signup screen will not require an OTP. No schema migration or new account is needed for a previously registered unverified account. If the account was previously pinned as administrator, remove `ADMIN_USER_ID` temporarily to test as a customer. Keep administrator access restricted to verified, pinned identities.
+
+This mode does not fake a verified email, grant administrator privileges to unverified accounts, or permit checkout even if checkout is otherwise configured. Recovery and later verification endpoints remain available; password reset still requires a working email provider. Unverified emails can be claimed by someone other than their owner; do not use this mode to open a live store.
+
+To restore security, set the Worker variable to `true` or remove it, and re-enable verification and the verification-code method on the same Neon branch. Existing unverified app sessions are refused immediately when the flag is restored. Customers must verify their own addresses before accessing the store again. Do not enable checkout until email delivery, verification, and payment testing are complete.
+
 
 ### 0.4.1: Cloudflare compatibility repair
 

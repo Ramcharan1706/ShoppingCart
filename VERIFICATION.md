@@ -1,22 +1,22 @@
-# Swathi 0.4.1 — verification
+# Swathi 0.4.2 — verification
 
-## Root cause reproduced and repaired
-- The Wrangler-bundled Worker threw: `TypeError: Invalid redirect value, must be one of "follow" or "manual"`. Both Neon Auth and object storage used `redirect: "error"`. This error occurs before an upstream request, explaining an `AUTH-PROVIDER` error and potentially empty Neon logs.
-- Replaced the unsupported redirect option with `manual`, expressly rejecting redirects; credentials cannot follow a redirect. Applied the same no-redirect policy to other credential-bearing provider requests.
-- An administrator email alone no longer blocks the first verified registration. Admin privilege still requires matching verified provider ID and email, with a new login after configuration.
-- Trusted-origin rejection now displays AUTH-ORIGIN rather than invalid credentials. Eight-character minimum passwords retained.
-- Generated Wrangler config preserves dashboard variables, enables full sampling for debugging, and leaves checkout closed. No schema or data changes required for a working 0.4.0 database.
+## Temporary signup configuration
+- Managed Neon Auth remains the source of truth. When the Worker runtime variable `REQUIRE_EMAIL_VERIFICATION=false` is explicitly set and Neon permits unverified sign-in, customers can register and sign in with email/password without an OTP.
+- No database/schema change, fake verified status, local production password storage or broad security bypass. A distinct tag on the existing session record identifies unverified sessions, and restoring the flag blocks them immediately. The administrator continues to require an email-verified identity matching both the pinned Neon user ID and email address.
+- Checkout remains closed in temporary mode regardless of payment configuration. Password recovery still requires email delivery. OTP settings can be restored later.
+- The 0.4.1 Cloudflare fetch redirect fix, diagnostics, eight-character password minimum and dashboard variable preservation remain intact.
 
-## Verified
-| Test | Result |
+## Verification
+| Check | Result |
 |---|---|
-| npm run check | 26/26 tests passed, TypeScript passed, 0 lint errors (4 pre-existing warnings) |
-| npm run build | Passed |
-| Wrangler 4.92.0 dry-run | Passed, 194.73 KiB gzip |
-| Cloudflare workerd/Miniflare runtime smoke | Passed: PostgreSQL HTTP adapter, signup, OTP, login, verified identity, admin/non-admin authorization, logout, signed image PUT/GET, rejected auth/storage redirects; 53 intercepted DB, 5 Auth, 3 storage calls |
-| Live storefront | Homepage and account screen load |
+| npm run check | 27/27 regression tests passed; TypeScript passed; 0 lint errors (4 pre-existing warnings) |
+| Additional no-OTP storefront UI test | 1/1 passed; signup opens customer profile with no code field, correctly labels unverified email |
+| Production Vite build | Passed |
+| Wrangler 4.92.0 dry-run | Passed; 195.01 KiB gzip |
+| Cloudflare workerd/Miniflare with required OTP | Passed |
+| Cloudflare workerd/Miniflare with temporary no-OTP | Passed; no OTP API call, unverified customer login, checkout off even with otherwise valid payment settings, admin isolation |
 
-The Worker smoke test runs the actual deployed-style bundle, uses real embedded PostgreSQL execution, and mocks the network to Neon Auth and S3. It verifies runtime compatibility, not actual provider availability or email delivery.
+New regression covers existing unverified Neon accounts, password checking, admin privilege protection, re-enabling verification, recovery of previous accounts by real verification, and denial of unverified sessions. Total 28 regression/UI tests passed. Worker tests use a real local PostgreSQL implementation and simulated HTTP providers, not live production credentials.
 
-## Remaining
-This update has not been pushed or deployed to the user's Cloudflare Worker. No authenticated GitHub repository or Neon project was available. After deployment, verify the exact production trusted origin, Auth settings, registration and delivery, actual bucket access, payment test mode and webhook. Keep checkout disabled until these pass. No live data, secrets, or order payments were modified.
+## Deployment and limits
+Deploy this source to the existing Worker, add `REQUIRE_EMAIL_VERIFICATION=false` to Production and disable Verify at Sign-up on the matching Neon branch. See README. No live Neon or Cloudflare changes were made; GitHub access was unavailable. Verify the existing account password/login on the deployed site. Never accept real customer orders in temporary mode. Turn verification back on before launch. Do not set an unverified account as administrator; temporarily unset ADMIN_USER_ID (if needed) to test the same account as a normal customer.

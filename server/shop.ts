@@ -7,6 +7,7 @@ import {
   throttle,
   managedConfigured,
   mailConfigured,
+  skipSignupVerification,
   type AuthSettings,
 } from "./auth";
 import {
@@ -360,6 +361,7 @@ export async function shop(request: Request, e: Settings) {
       mobileLogin: authMode(e) === "demo",
       phone: who.phone,
       emailVerified: who.emailVerified,
+      signupVerificationRequired: !skipSignupVerification(e),
       phoneVerified: who.phoneVerified,
       sms: false,
       email: uid ? email : "",
@@ -378,6 +380,7 @@ export async function shop(request: Request, e: Settings) {
         secret &&
         hook &&
         managedConfigured(e) &&
+        !skipSignupVerification(e) &&
         adminConfigured(e) &&
         mailConfigured(e) &&
         e.SUPPORT_EMAIL &&

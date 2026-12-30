@@ -8,6 +8,7 @@ export type AuthSettings = {
   ADMIN_PASSWORD_HASH?: string;
   ADMIN_USER_ID?: string;
   AUTH_MODE?: string;
+  REQUIRE_EMAIL_VERIFICATION?: string;
   NEON_AUTH_BASE_URL?: string;
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
@@ -117,6 +118,12 @@ export const adminConfigured = (e: AuthSettings) =>
 // must be possible before the provider user ID exists.
 const reservedAdmin = (e: AuthSettings, email: string, id?: string) =>
   !!e.ADMIN_USER_ID && (email === adminEmail(e) || id === e.ADMIN_USER_ID);
+// Temporary opt-in, never inferred from unavailable email credentials.
+export const skipSignupVerification = (e: AuthSettings) =>
+  authMode(e) === "managed" && e.REQUIRE_EMAIL_VERIFICATION === "false";
+// Existing session schema's admin_tag holds either a hashed administrator tag,
+// NULL (verified customer), or this distinct unverified-customer marker.
+const unverifiedCustomerTag = "unverified-customer-v1";
 const managedUid = (e: AuthSettings, id: string) =>
   "neon:" + digest(providerUrl(e) + ":" + id);
 const tag = (e: AuthSettings) =>
@@ -211,7 +218,7 @@ export async function identity(r: Request, e: AuthSettings): Promise<Identity> {
     phoneVerified: !!c.phone_verified,
   };
 }
-async function begin(r: Request, e: AuthSettings, uid: string, admin = false) {
+async function begin(r: Request, e: AuthSettings, uid: string, admin = false, emailVerified = true) {
   const db = e.DB!,
     token = random(),
     maxAge =
@@ -231,7 +238,7 @@ async function begin(r: Request, e: AuthSettings, uid: string, admin = false) {
       .prepare(
         "INSERT INTO auth_sessions(token,uid,expires,admin_tag) VALUES($1,$2,$3,$4)",
       )
-      .bind(digest(token), uid, now() + maxAge, admin ? tag(e) : null),
+      .bind(digest(token), uid, now() + maxAge, admin ? tag(e) : emailVerified ? null : unverifiedCustomerTag),
   ]);
   return reply({ ok: true }, 200, cookie(r, token, maxAge));
 }
@@ -555,7 +562,7 @@ type ManagedUser = {
 const externalUser = z.object({
   id: providerUserId,
   email: emailSchema,
-  emailVerified: z.literal(true),
+  emailVerified: z.boolean(),
   name: z.string().optional(),
 });
 type ExternalUser = z.infer<typeof externalUser>;
@@ -572,6 +579,10 @@ async function managedIdentity(
     adminConfigured(e) &&
     c.provider_id === e.ADMIN_USER_ID &&
     c.email === adminEmail(e);
+  if (session.admin_tag === unverifiedCustomerTag) {
+    if (!skipSignupVerification(e) || reservedAdmin(e, c.email, c.provider_id)) return empty;
+    return {uid:c.uid,email:c.email,phone:c.phone,admin:false,emailVerified:false,phoneVerified:!!c.phone_verified};
+  }
   if (session.admin_tag) {
     if (!isEligible || session.admin_tag !== tag(e)) return empty;
     return {
@@ -640,9 +651,14 @@ function authenticatedUser(result: ProviderResponse): ExternalUser | null {
 }
 async function managedBegin(r: Request, e: AuthSettings, user: ExternalUser) {
   const isAdmin =
+    user.emailVerified &&
     adminConfigured(e) &&
     user.id === e.ADMIN_USER_ID &&
     user.email === adminEmail(e);
+  if (!user.emailVerified && !skipSignupVerification(e))
+    return error("Verify your email before signing in.",403);
+  if (!user.emailVerified && reservedAdmin(e, user.email, user.id))
+    return error("Administrator email must be verified before signing in.",403);
   if (!isAdmin && reservedAdmin(e, user.email, user.id))
     return error("Administrator identity is not configured correctly.", 403);
   const db = e.DB!,
@@ -681,7 +697,7 @@ async function managedBegin(r: Request, e: AuthSettings, user: ExternalUser) {
       ),
     db.prepare("UPDATE accounts SET email=$1 WHERE uid=$2").bind(user.email, uid),
   ]);
-  return begin(r, e, uid, isAdmin);
+  return begin(r, e, uid, isAdmin, user.emailVerified);
 }
 const codeSchema = z
   .string()
@@ -698,14 +714,21 @@ async function managedAuth(
     const res=await provider(e,r,"sign-up/email",{name:input.name,email:input.email,password:input.password});
     const configError = providerConfigurationError(res);
     if (configError) return configError;
-    const user=z.object({id:providerUserId,email:emailSchema,emailVerified:z.literal(false)}).safeParse(res.data.user);
-    // Refuse automatic or unverified sessions. Verify at Sign-up must be enabled in Neon.
-    if(!res.ok || !user.success || user.data.email!==input.email || res.data.token) {
+    const user=authenticatedUser(res);
+    const temporary = skipSignupVerification(e);
+    // The temporary mode accepts provider-created, real password accounts.
+    // Never manufacture an authenticated session or mark an email as verified.
+    if(!res.ok || !user || user.email!==input.email || (!temporary && (user.emailVerified || res.data.token))) {
       const reference = res.ok ? "AUTH-PROVIDER-RESPONSE" : "AUTH-PROVIDER-HTTP-" + res.status;
       console.warn("Swathi signup rejected", { reference });
-      return error("Unable to send the confirmation code. Check email verification configuration (" + reference + ").",res.status===429?429:400);
+      return error((temporary ? "Unable to create the account. Check Neon sign-up settings (" : "Unable to send the confirmation code. Check email verification configuration (") + reference + ").",res.status===429?429:400);
     }
-    await authStep("CONTACT", () => db.prepare("INSERT INTO signup_contacts(provider,provider_id,phone) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(providerId(e),user.data.id,input.phone).run());
+    await authStep("CONTACT", () => db.prepare("INSERT INTO signup_contacts(provider,provider_id,phone) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(providerId(e),user.id,input.phone).run());
+    if(temporary) {
+      // Require a real Neon-issued token before minting a shop session.
+      if(typeof res.data.token === "string" && res.data.token) return authStep("PROFILE", () => managedBegin(r,e,user));
+      return reply({ok:true,signInRequired:true,message:"Account created. Sign in with your email and password. If Neon still requires a code, ask the store to turn off Verify at Sign-up."});
+    }
     return reply({ok:true,verificationRequired:true,message:"Check your email for the confirmation code."});
   }
   if(action==="login"){
@@ -722,7 +745,7 @@ async function managedAuth(
       return error("Account service temporarily unavailable (" + reference + ").", 503);
     }
     const user=authenticatedUser(res);
-    if(!user || user.email!==email.data || typeof res.data.token!=="string" || !res.data.token) return error("Invalid email or password, or email not verified.",401);
+    if(!user || user.email!==email.data || typeof res.data.token!=="string" || !res.data.token || (!user.emailVerified && !skipSignupVerification(e))) return error("Invalid email or password, or email not verified.",401);
     return authStep("PROFILE", () => managedBegin(r,e,user));
   }
   if(["confirm","resend","forgot","reset"].includes(action)){
@@ -741,7 +764,7 @@ async function managedAuth(
       const res=await provider(e,r,"email-otp/verify-email",{email,otp:code});
       if(!res.ok || res.data.status===false) return error("Invalid or expired email code.");
       const user=authenticatedUser(res);
-      if(user && user.email===email && user.id!==e.ADMIN_USER_ID && typeof res.data.token==="string" && res.data.token) return authStep("PROFILE", () => managedBegin(r,e,user));
+      if(user && user.emailVerified && user.email===email && user.id!==e.ADMIN_USER_ID && typeof res.data.token==="string" && res.data.token) return authStep("PROFILE", () => managedBegin(r,e,user));
       // Better Auth may verify without creating a session. Never mint one from an email claim alone.
       return reply({ok:true,signInRequired:true,message:"Email verified. Sign in with your password."});
     }

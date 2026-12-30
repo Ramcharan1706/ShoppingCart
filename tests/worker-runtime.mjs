@@ -9,6 +9,12 @@ const password = "Runtime test-only password! 2026";
 const instance = localDatabase();
 const fake = { DATABASE_URL: "postgresql://test:fake@ep-test.us-east-2.aws.neon.tech/neondb?sslmode=require" };
 const provider = mockNeonAuth(fake, {password});
+const noOtp = process.argv.includes("--no-otp");
+if(noOtp) {
+  // Include otherwise valid payment settings to prove the temporary mode still closes checkout.
+  Object.assign(fake,{REQUIRE_EMAIL_VERIFICATION:"false",OPEN_CHECKOUT:"true",RAZORPAY_KEY_ID:"rzp_test_mock",RAZORPAY_KEY_SECRET:"fake",RAZORPAY_WEBHOOK_SECRET:"fake",RESEND_API_KEY:"fake",MAIL_FROM:"store@example.com",SUPPORT_EMAIL:"support@example.com",SELLER_DETAILS:"Test",RETURN_POLICY:"Test",SHIPPING_POLICY:"Test",PRIVACY_POLICY:"Test"});
+  provider.disableConfirmations();
+}
 Object.assign(fake, { AWS_ENDPOINT_URL_S3:"https://storage.example.neon.tech/branch", AWS_REGION:"ap-southeast-1", AWS_ACCESS_KEY_ID:"test-key", AWS_SECRET_ACCESS_KEY:"test-secret", NEON_STORAGE_BUCKET:"swathi-images" });
 const objects = new Map();
 let redirectAuth = false, redirectStorage = false;
@@ -29,6 +35,7 @@ const mf = new Miniflare({
     const url = new URL(req.url);
     if (url.href.startsWith(fake.NEON_AUTH_BASE_URL + "/")) {
       providerCalls++;
+      if(noOtp) assert.ok(!url.pathname.includes("/email-otp/"),"Temporary signup must not call OTP endpoints");
       if (redirectAuth) return new WorkerResponse(null,{status:307, headers:{location:"https://never-follow.example.invalid/"}});
       const response = await provider.fetch(url.href, {headers:Object.fromEntries(req.headers),body:await req.text()});
       return new WorkerResponse(await response.text(), {status:response.status,headers:response.headers});
@@ -75,13 +82,21 @@ try {
   assert.equal(config.body.config.authMode,"managed");
   const user = {name:"Test",email:"worker-test@example.com",phone:"9876543210",password};
   let res = await call("auth/register",user);
-  assert.equal(res.status,200,JSON.stringify(res.body)); assert.equal(res.body.verificationRequired,true);
-  res = await call("auth/confirm",{email:user.email,code:otp});
   assert.equal(res.status,200,JSON.stringify(res.body));
+  assert.equal(config.body.config.signupVerificationRequired,!noOtp);
+  if(noOtp) {
+    assert.equal(res.body.verificationRequired,undefined);
+    assert.match(res.headers.get("set-cookie"),/HttpOnly/);
+    assert.equal(config.body.config.ready,false);
+  } else {
+    assert.equal(res.body.verificationRequired,true);
+    res = await call("auth/confirm",{email:user.email,code:otp});
+    assert.equal(res.status,200,JSON.stringify(res.body));
+  }
   res = await call("auth/login",{identifier:user.email,password});
   assert.equal(res.status,200,JSON.stringify(res.body)); assert.match(res.headers.get("set-cookie"),/HttpOnly/);
   res = await call("store");
-  assert.equal(res.status,200,JSON.stringify(res.body)); assert.equal(res.body.config.emailVerified,true);
+  assert.equal(res.status,200,JSON.stringify(res.body)); assert.equal(res.body.config.emailVerified,!noOtp);
   res = await call("admin/orders",{}); assert.equal(res.status,403);
   res = await call("auth/logout",{}); assert.equal(res.status,200);
   res = await call("store"); assert.equal(res.body.profile,null);
@@ -107,8 +122,8 @@ try {
   redirectStorage = true;
   const blocked = await upload();
   assert.equal(blocked.status,503); assert.equal(storageCalls,beforeStorage+1);
-  assert.ok(providerCalls >= 5); assert.ok(dbCalls > 5); assert.ok(storageCalls >= 3);
-  console.log("Worker runtime smoke test passed: storefront, registration, OTP, login, authorization, logout, signed image upload and retrieval, redirect rejection. Intercepted DB/auth/storage requests:",dbCalls,providerCalls,storageCalls);
+  assert.ok(providerCalls >= (noOtp ? 4 : 5)); assert.ok(dbCalls > 5); assert.ok(storageCalls >= 3);
+  console.log("Worker runtime smoke test passed ("+(noOtp?"temporary no-OTP":"required OTP")+"): storefront, registration, login, authorization, logout, signed image upload and retrieval, redirect rejection. Intercepted DB/auth/storage requests:",dbCalls,providerCalls,storageCalls);
 } finally {
   await mf.dispose(); await instance.ready; await instance.pg.close();
 }

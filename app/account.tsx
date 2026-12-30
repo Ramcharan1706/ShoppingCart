@@ -199,6 +199,9 @@ export function Profile({
                 setRecoveryEmail(String(data.email));
                 setMode("confirm");
                 say(result.message);
+              } else if (mode === "register" && result.signInRequired) {
+                switchMode("login");
+                say(result.message);
               } else if (mode === "forgot") {
                 setRecoveryEmail(String(data.email));
                 setMode("reset");
@@ -339,7 +342,7 @@ export function Profile({
               Back to sign in
             </button>
           ) : null}
-          {mode === "login" && config.authMode === "managed" && (
+          {mode === "login" && config.authMode === "managed" && config.signupVerificationRequired !== false && (
             <button
               className="under"
               type="button"
@@ -372,7 +375,9 @@ export function Profile({
           {mode === "register" && (
             <small>
               {config.authMode === "managed"
-                ? "Confirm your email to activate your account. Your mobile number is used for delivery only."
+                ? config.signupVerificationRequired === false
+                  ? "Your mobile number is used for delivery only."
+                  : "Confirm your email to activate your account. Your mobile number is used for delivery only."
                 : "This local demo does not send live verification messages by default."}
             </small>
           )}
@@ -386,7 +391,7 @@ export function Profile({
         <small>
           <ShieldCheck size={18} />
           {email}
-          {config.emailVerified ? " · Verified" : ""}
+          {config.emailVerified ? " · Verified" : config.signupVerificationRequired === false ? " · Not verified" : ""}
         </small>
         {config.phone && (
           <small>
@@ -397,7 +402,7 @@ export function Profile({
       </div>
       {!config.admin && (
         <div className="verification">
-          {!config.emailVerified && (
+          {!config.emailVerified && config.signupVerificationRequired !== false && (
             <button
               className="secondary full"
               disabled={busy || !config.mail}
